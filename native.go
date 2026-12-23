@@ -13,6 +13,27 @@ import (
 )
 
 var native = map[string]Parser{
+	"ifconfig": unixInterfaces, "ipconfig": windowsInterfaces, "upower": power,
+	"ls": capture("ls"), "stat": capture("stat"), "ping": capture("ping"), "rsync": capture("rsync"), "top": capture("top"),
+	"date": clockData("date"), "timedatectl": clockData("timedatectl"), "uptime": clockData("uptime"), "ver": versionText, "sfdisk": disks,
+	"cksum": simpleOutput("cksum"), "gpg": simpleOutput("gpg"), "last": simpleOutput("last"), "udevadm": simpleOutput("udevadm"),
+	"lspci": simpleOutput("lspci"), "hciconfig": simpleOutput("hciconfig"), "bluetoothctl": simpleOutput("bluetoothctl"),
+	"x509-cert": documents("x509-cert"), "x509-csr": documents("x509-csr"), "x509-crl": documents("x509-crl"),
+	"acpi": deviceRows("acpi"), "ansible-list-tags": ansible, "apachectl": apache, "apt-get-sqq": deviceRows("apt-get-sqq"),
+	"cbt": bigtable, "certbot": certbot, "conntrack": conntrack, "finger": deviceRows("finger"), "iftop": bandwidth, "ip-address": parseIP,
+	"iptables": rules, "iw-scan": deviceRows("iw-scan"), "iwconfig": deviceRows("iwconfig"), "nftables": nft,
+	"openvpn": vpnStatus, "prometheus": metrics, "route-print": routePrint, "systemextensionsctl": deviceRows("systemextensionsctl"),
+	"ufw": ufw, "ufw-appinfo": ufwProfile, "veracrypt": deviceRows("veracrypt"), "wg-show": wireguard,
+	"plist": propertyList, "srt": subtitles, "time": adminFields("time"), "pacman": readBlocks("pacman"),
+	"update-alt-gs": records("update-alt-gs"), "update-alt-q": adminFields("update-alt-q"),
+	"needrestart": adminFields("needrestart"), "nsd-control": adminFields("nsd-control"),
+	"postconf": records("postconf"), "php-fpm": adminFields("php-fpm"), "dpkg-l": records("dpkg-l"),
+	"net-localgroup": accounts("net-localgroup"), "net-user": accounts("net-user"),
+	"zpool-iostat": pools(false), "zpool-status": pools(true), "ics": adminFields("ics"), "mdadm": adminFields("mdadm"),
+	"dmidecode": dmi, "dir": windowsDir, "pci-ids": pciIDs, "netrc": netrc, "jwt": parseJWT, "datetime-iso": isoDate, "url": parseURL,
+	"pkg-index-apk": readBlocks("pkg-index-apk"), "pkg-index-deb": readBlocks("pkg-index-deb"), "git-diff": records("git-diff"), "hash": records("hash"),
+	"nfsiostat": table("nfsiostat"),
+	"vmstat":    table("vmstat"), "iostat": table("iostat"), "mpstat": table("mpstat"), "pidstat": table("pidstat"),
 	"git-log": table("git-log"), "mbox": table("mbox"), "cef": table("cef"), "kconfig": config("ini"), "systemctl-ls": systemTable("systemctl-ls"),
 	"traceroute": trace, "ntpq": systemTable("ntpq"), "upsc": upsc, "rpm-qi": readBlocks("rpm-qi"),
 	"systemctl-lj": systemTable("systemctl-lj"), "systemctl-luf": systemTable("systemctl-luf"),
@@ -167,6 +188,14 @@ func table(name string) Parser {
 // Stream emits records as they arrive. The caller retains ownership of the reader.
 func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) error, opts ...Option) error {
 	switch name {
+	case "top-s":
+		return streamTop(ctx, r, options(opts).Raw, emit)
+	case "ping-s", "nfsiostat-s", "rsync-s", "stat-s":
+		return monitor(ctx, name, r, options(opts).Raw, emit)
+	case "vmstat-s", "iostat-s", "mpstat-s", "pidstat-s":
+		return performance(ctx, name, r, options(opts).Raw, emit)
+	case "ls-s":
+		return streamLS(ctx, r, options(opts).Raw, emit)
 	case "traceroute-s":
 		return streamTrace(ctx, r, options(opts).Raw, emit)
 	case "git-log-s", "mbox-s":

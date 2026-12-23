@@ -41,6 +41,25 @@ func readBlocks(name string) Parser {
 					return nil, errors.New("expected header name and value")
 				}
 				v = strings.TrimSpace(v)
+				if name == "pkg-index-apk" {
+					if o.Raw {
+						row[k] = v
+						continue
+					}
+					key := map[string]string{"P": "package", "V": "version", "A": "architecture", "T": "description", "S": "package_size", "I": "installed_size", "D": "dependencies", "L": "license", "U": "url", "o": "origin", "m": "maintainer", "C": "checksum"}[k]
+					if key == "" {
+						key = k
+					}
+					switch k {
+					case "S", "I":
+						row[key] = number(v, false)
+					case "D":
+						row[key] = strings.Fields(v)
+					default:
+						row[key] = v
+					}
+					continue
+				}
 				if name == "jar-manifest" {
 					row[strings.ReplaceAll(k, "-", "_")] = v
 					continue
@@ -95,6 +114,83 @@ func records(name string) Parser {
 			f := strings.Fields(line)
 			row := map[string]any{}
 			switch name {
+			case "update-alt-gs":
+				if len(f) < 3 {
+					return nil, bad
+				}
+				row["name"] = f[0]
+				row["status"] = f[1]
+				row["current"] = strings.Join(f[2:], " ")
+			case "postconf":
+				if len(f) < 8 {
+					return nil, bad
+				}
+				for i, key := range []string{"service_name", "service_type", "private", "unprivileged", "chroot", "wake_up_time", "process_limit"} {
+					row[key] = f[i]
+					if o.Raw || i < 2 {
+						continue
+					}
+					switch f[i] {
+					case "-":
+						row[key] = nil
+					case "y", "n":
+						row[key] = f[i] == "y"
+					default:
+						row[key] = number(strings.TrimSuffix(f[i], "?"), false)
+					}
+				}
+				row["command"] = strings.Join(f[7:], " ")
+				if !o.Raw {
+					row["no_wake_up_before_first_use"] = nil
+					if f[5] != "-" {
+						row["no_wake_up_before_first_use"] = strings.HasSuffix(f[5], "?")
+					}
+				}
+			case "dpkg-l":
+				if strings.HasPrefix(line, "Desired=") || strings.HasPrefix(line, "|") || strings.HasPrefix(line, "+++") {
+					continue
+				}
+				if len(f) < 5 || len(f[0]) < 2 {
+					return nil, bad
+				}
+				row["codes"] = f[0]
+				row["name"] = f[1]
+				row["version"] = f[2]
+				row["architecture"] = f[3]
+				row["description"] = strings.Join(f[4:], " ")
+				if !o.Raw {
+					row["desired"] = map[byte]string{'i': "install", 'r': "remove", 'p': "purge", 'h': "hold", 'u': "unknown"}[f[0][0]]
+					row["status"] = map[byte]string{'i': "installed", 'n': "not-installed", 'c': "config-files", 'U': "unpacked"}[f[0][1]]
+				}
+			case "hash":
+				if f[0] == "hits" {
+					continue
+				}
+				if len(f) < 2 {
+					return nil, bad
+				}
+				row["hits"] = number(f[0], o.Raw)
+				row["command"] = strings.Join(f[1:], " ")
+			case "git-diff":
+				parts := strings.Split(line, "\t")
+				if len(parts) < 2 || len(parts[0]) == 0 {
+					return nil, bad
+				}
+				status := parts[0]
+				row["status"] = status
+				row["path"] = parts[len(parts)-1]
+				row["old_path"] = nil
+				row["similarity"] = nil
+				if len(parts) == 3 {
+					row["old_path"] = parts[1]
+				}
+				if len(status) > 1 {
+					row["similarity"] = number(status[1:], o.Raw)
+				}
+				if !o.Raw {
+					row["status"] = status[:1]
+					row["status_description"] = nullable(map[string]string{"A": "Added", "D": "Deleted", "M": "Modified", "R": "Renamed", "C": "Copied", "U": "Unmerged", "T": "Type Changed"}[status[:1]])
+				}
 			case "brew-search":
 				if strings.HasPrefix(line, "==>") {
 					if strings.Contains(line, "Casks") {

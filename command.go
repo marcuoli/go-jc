@@ -1,0 +1,341 @@
+package jc
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func capture(name string) Parser {
+	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		first, _, _ := strings.Cut(string(b), "\n")
+		result := object{}
+		rows := []any{}
+		err := Stream(ctx, name+"-s", bytes.NewReader(b), func(r Record) error {
+			item, ok := r.Data.(object)
+			if !ok {
+				return errors.New("unexpected stream record")
+			}
+			switch name {
+			case "ping":
+				if item["type"] == "summary" {
+					result = item
+					rename(result, "sent_bytes", "data_bytes")
+					delete(result, "type")
+					for _, key := range []string{"errors", "corrupted"} {
+						if result[key] == nil {
+							delete(result, key)
+						}
+					}
+					return nil
+				}
+				delete(item, "destination_ip")
+				delete(item, "sent_bytes")
+				delete(item, "pattern")
+				rename(item, "response_bytes", "bytes")
+			case "rsync":
+				if item["type"] == "summary" {
+					delete(item, "type")
+					result["summary"] = item
+					return nil
+				}
+			}
+			rows = append(rows, item)
+			return nil
+		}, WithRaw(o.Raw))
+		if err != nil {
+			return nil, err
+		}
+		switch name {
+		case "ping":
+			if f := strings.Fields(first); len(f) > 1 {
+				result["destination"] = f[1]
+			}
+			result["responses"] = rows
+			return result, nil
+		case "rsync":
+			result["files"] = rows
+			return []any{result}, nil
+		}
+		return rows, nil
+	}
+}
+
+func localEpoch(t time.Time) int64 {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.Local).Unix()
+}
+
+func clockData(name string) Parser {
+	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		text := strings.TrimSpace(string(b))
+		switch name {
+		case "date":
+			ts, err := time.Parse(time.UnixDate, text)
+			if err != nil {
+				return nil, err
+			}
+			r := calendar(ts, true)
+			zone, _ := ts.Zone()
+			r["timezone"] = zone
+			r["timezone_aware"] = true
+			r["epoch"] = localEpoch(ts)
+			r["epoch_utc"] = ts.Unix()
+			return r, nil
+		case "uptime":
+			var row object
+			err := streamTop(ctx, strings.NewReader("top - "+text), o.Raw, func(r Record) error { row, _ = r.Data.(object); return nil })
+			if err != nil {
+				return nil, err
+			}
+			if row == nil {
+				return nil, errors.New("missing uptime")
+			}
+			if !o.Raw {
+				for i, v := range strings.Split(asText(row["time"]), ":") {
+					if i < 3 {
+						row[[]string{"time_hour", "time_minute", "time_second"}[i]] = number(v, false)
+					}
+				}
+			}
+			return row, nil
+		default:
+			row := object{}
+			for _, line := range strings.Split(text, "\n") {
+				k, v, ok := strings.Cut(line, ":")
+				if !ok {
+					continue
+				}
+				key := fieldKey(k)
+				v = strings.TrimSpace(v)
+				row[key] = v
+				if !o.Raw {
+					if v == "yes" || v == "no" {
+						row[key] = v == "yes"
+					}
+					if key == "universal_time" {
+						if ts, err := time.Parse("Mon 2006-01-02 15:04:05 MST", v); err == nil {
+							row["epoch_utc"] = ts.Unix()
+						}
+					}
+				}
+			}
+			return row, nil
+		}
+	}
+
+}
+
+var versionParts = regexp.MustCompile("[0-9]+|[a-z]+|[^0-9a-z.]+")
+
+func versionText(ctx context.Context, b []byte, o Options) (any, error) {
+	text := strings.TrimSpace(string(b))
+	if versionPattern.MatchString(text) {
+		v, err := parseVersion(ctx, b, o)
+		if err != nil {
+			return nil, err
+		}
+		row := v.(object)
+		delete(row, "build")
+		row["strict"] = true
+		row["prerelease_num"] = nil
+		return row, nil
+	}
+	parts := []any{}
+	for _, part := range versionParts.FindAllString(text, -1) {
+		parts = append(parts, number(part, o.Raw))
+	}
+	return object{"components": parts, "strict": false}, nil
+}
+
+var partitionHeader = regexp.MustCompile("^Disk (.+): (.+), ([0-9]+) bytes, ([0-9]+) sectors$")
+
+func disks(ctx context.Context, b []byte, o Options) (any, error) {
+	rows := []any{}
+	var row object
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		text := strings.TrimSpace(line)
+		if m := partitionHeader.FindStringSubmatch(text); m != nil {
+			row = object{"disk": m[1], "disk_size": m[2], "bytes": number(m[3], o.Raw), "sectors": number(m[4], o.Raw), "partitions": []any{}}
+			rows = append(rows, row)
+			continue
+		}
+		if text == "" || row == nil {
+			continue
+		}
+		k, v, _ := strings.Cut(text, ": ")
+		f := strings.Fields(v)
+		switch {
+		case k == "Units":
+			row["units"] = v
+		case k == "Disklabel type":
+			row["disk_label_type"] = v
+		case k == "Disk identifier":
+			row["disk_identifier"] = v
+		case strings.HasPrefix(k, "Sector size") && len(f) > 3:
+			row["logical_sector_size"] = number(f[0], o.Raw)
+			row["physical_sector_size"] = number(f[3], o.Raw)
+		case strings.HasPrefix(k, "I/O size") && len(f) > 3:
+			row["min_io_size"] = number(f[0], o.Raw)
+			row["optimal_io_size"] = number(f[3], o.Raw)
+		case strings.HasPrefix(text, "/dev/"):
+			fields := strings.Fields(text)
+			boot := len(fields) > 1 && fields[1] == "*"
+			if boot {
+				fields = append(fields[:1], fields[2:]...)
+			}
+			if len(fields) < 7 {
+				return nil, errors.New("invalid sfdisk partition")
+			}
+			part := object{"device": fields[0], "boot": boot, "start": number(fields[1], o.Raw), "end": number(fields[2], o.Raw), "sectors": number(fields[3], o.Raw), "size": fields[4], "id": fields[5], "type": strings.Join(fields[6:], " ")}
+			if o.Raw {
+				part["boot"] = nil
+				if boot {
+					part["boot"] = "*"
+				}
+			}
+			row["partitions"] = append(row["partitions"].([]any), part)
+		}
+	}
+	return rows, nil
+}
+
+func simpleOutput(name string) Parser {
+	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		rows := []any{}
+		result := object{}
+		for i, line := range strings.Split(string(b), "\n") {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			text := strings.TrimSpace(line)
+			if text == "" {
+				continue
+			}
+			f := strings.Fields(text)
+			invalid := fmt.Errorf("invalid %s line %d", name, i+1)
+			row := object{}
+			switch name {
+			case "cksum":
+				if len(f) < 2 {
+					return nil, invalid
+				}
+				row = object{"checksum": number(f[0], o.Raw), "blocks": number(f[1], o.Raw), "filename": nullable(strings.Join(f[2:], " "))}
+			case "gpg":
+				values := strings.Split(text, ":")
+				for j, key := range strings.Fields("type validity key_length pub_key_alg key_id creation_date expiration_date certsn_uidhash_trustinfo owner_trust user_id signature_class key_capabilities cert_fingerprint_other flag token_sn hash_alg curve_name compliance_flags last_update_date origin comment") {
+					row[key] = nil
+					if j < len(values) {
+						row[key] = nullable(values[j])
+					}
+				}
+			case "udevadm":
+				k, v, ok := strings.Cut(text, ": ")
+				if !ok {
+					return nil, invalid
+				}
+				if k == "E" {
+					if result[k] == nil {
+						result[k] = object{}
+					}
+					key, value, _ := strings.Cut(v, "=")
+					result[k].(object)[key] = value
+				} else {
+					result[k] = v
+				}
+				continue
+			case "last":
+				if f[0] == "wtmp" || f[0] == "btmp" {
+					continue
+				}
+				if len(f) < 8 {
+					return nil, invalid
+				}
+				row = object{"user": f[0], "tty": f[1], "hostname": f[2], "login": strings.Join(f[3:7], " ")}
+				if len(f) >= 10 {
+					row["logout"] = f[8]
+					row["duration"] = strings.Trim(f[9], "()")
+				}
+			case "bluetoothctl":
+				if f[0] != "Device" || len(f) < 2 {
+					return nil, invalid
+				}
+				for _, key := range strings.Fields("alias appearance class icon paired bonded trusted blocked connected legacy_pairing cable_pairing modalias") {
+					row[key] = ""
+				}
+				row["address"] = f[1]
+				row["name"] = strings.Join(f[2:], " ")
+				row["is_public"] = false
+				row["is_random"] = false
+				row["rssi"] = 0
+				row["txpower"] = 0
+				row["battery_percentage"] = 0
+				row["uuids"] = []string{}
+			case "hciconfig":
+				if strings.HasPrefix(text, "hci") && len(f) >= 5 {
+					row = object{"device": strings.TrimSuffix(f[0], ":"), "type": f[2], "bus": f[4]}
+				} else {
+					if len(rows) == 0 {
+						return nil, invalid
+					}
+					dev := rows[len(rows)-1].(object)
+					if f[0] == "BD" && len(f) >= 9 {
+						dev["bd_address"] = f[2]
+						for k, v := range map[string]string{"acl_mtu": f[5], "sco_mtu": f[8]} {
+							size, count, _ := strings.Cut(v, ":")
+							dev[k] = number(size, o.Raw)
+							dev[k+"_packets"] = number(count, o.Raw)
+						}
+					} else if f[0] == "UP" || f[0] == "DOWN" {
+						dev["state"] = f
+					}
+					continue
+				}
+			case "lspci":
+				k, v, ok := strings.Cut(text, ":\t")
+				if !ok {
+					if len(f[0]) < 2 {
+						return nil, invalid
+					}
+					row[f[0][:len(f[0])-1]] = strings.Join(f[1:], " ")
+				} else {
+					if k == "Slot" {
+						result = object{}
+						rows = append(rows, result)
+						parts := strings.FieldsFunc(v, func(r rune) bool { return r == ':' || r == '.' })
+						if len(parts) == 3 {
+							parts = append([]string{"00"}, parts...)
+						}
+						if len(parts) != 4 {
+							return nil, invalid
+						}
+						for j, key := range []string{"domain", "bus", "dev", "function"} {
+							result[key] = parts[j]
+							if !o.Raw {
+								n, err := strconv.ParseInt(parts[j], 16, 64)
+								if err != nil {
+									return nil, err
+								}
+								result[key+"_int"] = n
+							}
+						}
+					}
+					result[fieldKey(k)] = v
+					continue
+				}
+			}
+			rows = append(rows, row)
+		}
+		if name == "udevadm" {
+			return result, nil
+		}
+		return rows, nil
+	}
+}

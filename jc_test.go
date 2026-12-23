@@ -76,6 +76,9 @@ func TestInventory(t *testing.T) {
 		}
 	}
 	t.Logf("%d registered, %d of 208 reference names absent: %v", len(names), len(missing), missing)
+	if len(missing) != 0 {
+		t.Fail()
+	}
 }
 
 // Enable only with an isolated reference installation. No customer data or
@@ -86,9 +89,63 @@ func TestReference(t *testing.T) {
 		t.Skip("set JC_REFERENCE_PYTHON for differential testing")
 	}
 	samples := map[string]string{
-		"mbox":    "From sender@example.org Sat Jan  1 00:00:00 2022\nFrom: sender@example.org\nTo: user@example.org\nSubject: Example\n\nHello\n",
-		"git-log": "commit 0123456789abcdef0123456789abcdef01234567\nAuthor: User <user@example.org>\nDate:   Tue Jan 2 12:00:00 2024 +0000\n\n    Example\n",
-		"cef":     "CEF:0|Example|Product|1.0|123|Example event|5|src=192.0.2.1 dst=192.0.2.2\n", "kconfig": "[General]\nFoo=true\nBar=1\n",
+		"acpi":                "Battery 0: Discharging, 81%, 02:30:00 remaining\n",
+		"ansible-list-tags":   "playbook: test.yml\n  play #1 (all): all TAGS: []\n      TASK TAGS: [web, test]\n",
+		"apachectl":           "VirtualHost configuration:\n*:80                   example.org (/etc/httpd/example.conf:1)\nServerRoot: \"/etc/httpd\"\nMain DocumentRoot: \"/var/www/html\"\nDefine: DUMP_VHOSTS\n",
+		"apt-get-sqq":         "Inst foo (1.0 example [amd64])\nConf foo (1.0 example [amd64])\n",
+		"cbt":                 "----------------------------------------\nrow1\n  family:column                            @ 2024/01/02-12:00:00.000000\n    \"value\"\n",
+		"certbot":             "Found the following certs:\n  Certificate Name: example.org\n    Domains: example.org www.example.org\n    Expiry Date: 2024-01-01 00:00:00+00:00 (INVALID: EXPIRED)\n    Certificate Path: /example.pem\n    Private Key Path: /example.key\n",
+		"conntrack":           "tcp      6 431999 ESTABLISHED src=192.0.2.1 dst=192.0.2.2 sport=1234 dport=443 src=192.0.2.2 dst=192.0.2.1 sport=443 dport=1234 [ASSURED] mark=0 use=1\n",
+		"finger":              "Login     Name       Tty      Idle  Login Time   Office     Office Phone\nexample   Test User  pts/0      1   Jan  2 12:00 (host)\n",
+		"iftop":               "Listening on eth0\n   # Host name (port/service if enabled)            last 2s   last 10s   last 40s cumulative\n--------------------------------------------------------------------------------------------\n   1 192.0.2.1                 =>  1.00Kb  2.00Kb  3.00Kb  4.00KB\n     192.0.2.2                 <=  2.00Kb  3.00Kb  4.00Kb  5.00KB\n--------------------------------------------------------------------------------------------\nTotal send rate:                1.00Kb 2.00Kb 3.00Kb\nTotal receive rate:             2.00Kb 3.00Kb 4.00Kb\nTotal send and receive rate:    3.00Kb 5.00Kb 7.00Kb\nPeak rate (sent/received/total): 1.00Kb 2.00Kb 3.00Kb\nCumulative (sent/received/total): 4.00KB 5.00KB 9.00KB\n============================================================================================\n",
+		"ip-address":          "192.0.2.1/24",
+		"iptables":            "Chain INPUT (policy ACCEPT)\ntarget     prot opt source               destination\nACCEPT     tcp  --  0.0.0.0/0            0.0.0.0/0            tcp dpt:22\n",
+		"iw-scan":             "BSS 00:11:22:33:44:55(on wlan0)\n\tfreq: 2437\n\tsignal: -60.00 dBm\n\tSSID: example\n",
+		"iwconfig":            "wlan0     IEEE 802.11  ESSID:\"example\"\n          Mode:Managed  Frequency:2.437 GHz  Access Point: 00:11:22:33:44:55\n          Link Quality=50/70  Signal level=-60 dBm\n\n",
+		"nftables":            "table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy accept;\n\t\ttcp dport 22 accept\n\t}\n}\n",
+		"openvpn":             "OpenVPN CLIENT LIST\nUpdated,Tue Jan  2 12:00:00 2024\nCommon Name,Real Address,Bytes Received,Bytes Sent,Connected Since\nexample,192.0.2.1:1194,100,200,Tue Jan  2 11:00:00 2024\nROUTING TABLE\nVirtual Address,Common Name,Real Address,Last Ref\n10.0.0.1,example,192.0.2.1:1194,Tue Jan  2 12:00:00 2024\nGLOBAL STATS\nMax bcast/mcast queue length,0\nEND\n",
+		"prometheus":          "# HELP x Count\n# TYPE x counter\nx{job=\"example\"} 42\n",
+		"route-print":         "IPv4 Route Table\n===========================================================================\nActive Routes:\nNetwork Destination        Netmask          Gateway       Interface  Metric\n          0.0.0.0          0.0.0.0        192.0.2.1       192.0.2.10     25\n===========================================================================\nPersistent Routes:\n  None\n",
+		"systemextensionsctl": "1 extension(s)\n--- com.apple.system_extension.network_extension\nenabled\tactive\tteamID\tbundleID (version)\tname\t[state]\n*\t*\tEXAMPLEID\tcom.example.test (1.0/1)\tExample Extension\t[activated enabled]\n",
+		"ufw":                 "Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere\n",
+		"ufw-appinfo":         "Profile: OpenSSH\nTitle: Secure shell server\nDescription: Server\n\nPort:\n  22/tcp\n",
+		"veracrypt":           "1: /example.hc /dev/mapper/veracrypt1 /mnt/example\n",
+		"wg-show":             "wg0\t(hidden)\texample\t51820\toff\nwg0\tpeer1\t(none)\t192.0.2.1:1234\t10.0.0.1/32\t0\t0\t0\toff\n",
+		"plist":               "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>test</key><string>value</string></dict></plist>",
+		"srt":                 "1\n00:00:01,100 --> 00:00:02,000\nHello\nworld\n",
+		"time":                "real 1.23\nuser 0.50\nsys 0.10\n",
+		"pacman":              "Name            : example\nVersion         : 1.2.3-1\nDescription     : Example package\nArchitecture    : x86_64\n",
+		"update-alt-gs":       "editor        auto     /usr/bin/vim\n",
+		"update-alt-q":        "Name: editor\nLink: /usr/bin/editor\nStatus: auto\nBest: /usr/bin/vim\nValue: /usr/bin/vim\n\nAlternative: /usr/bin/vim\nPriority: 50\n",
+		"needrestart":         "NEEDRESTART-VER: 3.6\nNEEDRESTART-KCUR: 6.1.0\nNEEDRESTART-KSTA: 1\nNEEDRESTART-SVC: ssh.service\n",
+		"nsd-control":         "server0.queries=10\nnum.queries=20\n",
+		"postconf":            "smtp      inet  n       -       y       -       -       smtpd\n",
+		"php-fpm":             "[01-Jan-2024 00:00:00] NOTICE: [global]\n[01-Jan-2024 00:00:00] NOTICE: \tpid = /run/php.pid\n",
+		"dpkg-l":              "Desired=Unknown/Install/Remove/Purge/Hold\n| Status=Not/Inst/Conf-files/Unpacked/halF-conf/Half-inst/trig-aWait/Trig-pend\n|/ Err?=(none)/Reinst-required (Status,Err: uppercase=bad)\n||/ Name      Version      Architecture Description\n+++-=========-============-============-========================\nii  example   1.2.3-1      amd64        Example package\n",
+		"net-localgroup":      "Alias name     Administrators\nComment        Admin users\n\nMembers\n\n-------------------------------------------------------------------------------\nAdministrator\nUser\nThe command completed successfully.\n",
+		"net-user":            "User name                    sample\nFull Name                    Test User\nAccount active               Yes\nThe command completed successfully.\n",
+		"zpool-iostat":        "              capacity     operations     bandwidth\npool        alloc   free   read  write   read  write\n----------  -----  -----  -----  -----  -----  -----\ntank        1.00G  9.00G      1      2  1.00K  2.00K\n",
+		"zpool-status":        "  pool: tank\n state: ONLINE\nconfig:\n\n        NAME        STATE     READ WRITE CKSUM\n        tank        ONLINE       0     0     0\n          sda       ONLINE       0     0     0\n\nerrors: No known data errors\n",
+		"ics":                 "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nSUMMARY:Example\nEND:VEVENT\nEND:VCALENDAR\n",
+		"mdadm":               "Personalities : [raid1]\nmd0 : active raid1 sdb1[1] sda1[0]\n      100 blocks super 1.2 [2/2] [UU]\n\nunused devices: <none>\n",
+		"hash":                "hits    command\n   1    /usr/bin/ls\n", "git-diff": "M\tfile.txt\nR100\told\tnew\nA\tfile.go\n",
+		"url": "https://example.org:80/a/b.txt?q=one#two", "datetime-iso": "2024-01-02T12:34:56Z", "jwt": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.",
+		"pkg-index-apk": "P:foo\nV:1\nI:123\nS:456\nD:libc libfoo\nL:MIT\nU:https://example.org\n", "pkg-index-deb": "Package: example\nVersion: 1.2\nArchitecture: amd64\n\n",
+		"pci-ids": "1234  Example\n\tabcd  Test\n", "netrc": "machine example.test login guest password sample\n", "dir": " Directory of C:\\Example\n\n01/02/2024  12:00 PM             1,234 file.txt\n",
+		"dmidecode": "# dmidecode 3.4\nGetting SMBIOS data from sysfs.\nSMBIOS 3.0 present.\n\nHandle 0x0001, DMI type 1, 27 bytes\nSystem Information\n\tManufacturer: Example\n\tProduct Name: Test\n\n",
+		"top-s":     "top - 12:00:00 up 1 day,  1:23,  1 user,  load average: 0.10, 0.20, 0.30\nTasks: 10 total, 1 running, 9 sleeping, 0 stopped, 0 zombie\n%Cpu(s):  1.2 us,  2.1 sy,  0.1 ni, 96.1 id,  0.2 wa,  0.1 hi,  0.1 si,  0.1 st\nMiB Mem :   1234.1 total,    300.1 free,    500.1 used,    433.9 buff/cache\nMiB Swap:    512.1 total,    512.1 free,      0.1 used.    600.1 avail Mem\n\n    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n      1 root      20   0     100     50     10 S   0.1   0.2   0:01.12 init\n",
+		"ping-s":    "PING example.test (192.0.2.1) 56(84) bytes of data.\n64 bytes from example.test (192.0.2.1): icmp_seq=1 ttl=64 time=0.042 ms\n\n--- example.test ping statistics ---\n1 packets transmitted, 1 received, 0% packet loss, time 0ms\nrtt min/avg/max/mdev = 0.042/0.042/0.042/0.000 ms\n",
+		"stat-s":    "  File: example\n  Size: 2 Blocks: 8 IO Block: 4096 regular file\nDevice: 803h/2051d Inode: 123 Links: 1\nAccess: (0644/-rw-r--r--)  Uid: ( 1000/    user)   Gid: ( 1000/   group)\nAccess: 2024-01-01 12:00:00.000000000 +0000\nModify: 2024-01-01 12:00:00.000000000 +0000\nChange: 2024-01-01 12:00:00.000000000 +0000\n Birth: -\n",
+		"rsync-s":   "sending incremental file list\nfile.txt\n\nsent 100 bytes  received 20 bytes  240.00 bytes/sec\ntotal size is 42  speedup is 0.35\n",
+		"nfsiostat": "db:/vol mounted on /mnt:\n\n           ops/s       rpc bklog\n           10.10            0.10\nread:              ops/s            kB/s           kB/op         retrans    avg RTT (ms)    avg exe (ms)\n                  1.10             2.10            3.10        0 (0.0%)          4.10            5.10\n\n",
+		"vmstat":    "procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----\n r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st\n 1  0      0   1024    100    500    0    0    12    13  100  200  1  2 97  0  0\n",
+		"iostat":    "Linux 6.1.0 (db1)  01/02/2024  _x86_64_ (4 CPU)\n\navg-cpu:  %user   %nice %system %iowait  %steal   %idle\n           1.10    0.10    2.10    0.10    0.10   96.50\n\nDevice tps kB_read/s kB_wrtn/s kB_read kB_wrtn\nsda 2.50 10.20 20.10 1000 2000\n\n",
+		"mpstat":    "Linux 6.1.0 (db1)  01/02/2024  _x86_64_ (4 CPU)\n\n12:00:00 CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n12:00:01 all 1.10 0.10 2.10 0.10 0.10 0.10 0.10 0.10 0.10 96.10\n",
+		"pidstat":   "# Time UID PID %usr %system %guest %wait %CPU CPU Command\n1700000000 1000 23 1.10 2.10 0.10 0.10 3.20 1 test\n",
+		"ls-s":      "-rw-r--r-- 1 user group 42 Jan  2  2024 file.txt\n",
+		"mbox":      "From sender@example.org Sat Jan  1 00:00:00 2022\nFrom: sender@example.org\nTo: user@example.org\nSubject: Example\n\nHello\n",
+		"git-log":   "commit 0123456789abcdef0123456789abcdef01234567\nAuthor: User <user@example.org>\nDate:   Tue Jan 2 12:00:00 2024 +0000\n\n    Example\n",
+		"cef":       "CEF:0|Example|Product|1.0|123|Example event|5|src=192.0.2.1 dst=192.0.2.2\n", "kconfig": "[General]\nFoo=true\nBar=1\n",
 		"systemctl-ls": "LISTEN UNIT ACTIVATES\n/run/example.sock example.socket example.service\n\n1 sockets listed.\n",
 		"jobs":         "[1]+  Running                 sleep 100 &\n", "typeset": "declare -x EXAMPLE=\"test\"\n", "brew-search": "==> Formulae\nalpha\nbeta\n",
 		"upsc": "battery.charge: 100\nups.status: OL\n", "rpm-qi": "Name        : test\nVersion     : 1.0\nRelease     : 1.el9\nArchitecture: x86_64\n",
@@ -116,17 +173,39 @@ func TestReference(t *testing.T) {
 		"csv": "A,B\n1,2\n", "csv-ih": "a,b\n1,2\n", "tsv": "x\ty\n1\t2\n", "tsv-ih": "a\tb\n",
 		"free": "               total        used        free      shared  buff/cache   available\nMem:            1000         600         100          10         300         390\nSwap:            100           0         100\n",
 	}
-	for _, name := range []string{"csv", "csv-ih", "tsv", "tsv-ih", "syslog", "syslog-bsd", "clf", "cef", "git-log", "mbox", "traceroute"} {
+	for _, name := range []string{"csv", "csv-ih", "tsv", "tsv-ih", "syslog", "syslog-bsd", "clf", "cef", "git-log", "mbox", "traceroute", "vmstat", "iostat", "mpstat", "pidstat"} {
 		samples[name+"-s"] = samples[name]
 	}
 	// The reference stream reader requires two lines to detect line endings.
+	samples["nfsiostat-s"] = samples["nfsiostat"]
 	samples["tsv-ih-s"] += "c\td\n"
+	fixtures, err := os.ReadFile("testdata/commands.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(fixtures, &samples); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range certificates(t) {
+		samples[name] = data
+	}
 	t.Logf("Comparing %d captures in two modes", len(samples))
+	catalog, err := os.ReadFile("docs/parsers.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, parser := range strings.Fields(string(catalog)) {
+		if samples[parser] == "" {
+			t.Fatalf("missing fixture for %s", parser)
+		}
+	}
 	const script = `import sys,jc,json,importlib.metadata
 assert importlib.metadata.version('jc')=='1.27.0'
 samples=json.load(sys.stdin)
 def parse(name,text,raw):
     parser=name.replace('-','_')
+    if name.startswith('x509-'):
+        text=text.encode()
     if name.endswith('-s'):
         return list(jc.parse(parser,text.splitlines(True),raw=raw,quiet=True))
     return jc.parse(parser,text,raw=raw,quiet=True)

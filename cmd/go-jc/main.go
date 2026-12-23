@@ -22,10 +22,18 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 	encode := enc.Encode
 	var opts []jc.Option
 	var parser string
+	var bounds lineRange
+	var meta, recoverLine bool
 	status := 0
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
+		case "-q", "--quiet", "-m", "--monochrome":
+			continue
+		case "-qq":
+			recoverLine = true
+		case "--meta-out":
+			meta = true
 		case "-h", "--help":
 			fmt.Fprintln(out, "go-jc [--auto | --PARSER] [-p] [-r] [-y] | go-jc COMMAND [ARGS...] | go-jc --list")
 			return 0
@@ -66,6 +74,14 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 				opts = append(opts, jc.WithVariant(args[i]))
 			}
 		default:
+			if strings.Contains(arg, ":") && strings.Trim(arg, "0123456789-:") == "" {
+				var err error
+				bounds, err = parseRange(arg)
+				if err != nil {
+					return fail(err)
+				}
+				continue
+			}
 			if strings.HasPrefix(arg, "--") {
 				parser = strings.TrimPrefix(arg, "--")
 				continue
@@ -89,8 +105,17 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			i = len(args)
 		}
 	}
+	in, err := bounds.apply(in)
+	if err != nil {
+		return fail(err)
+	}
 	if strings.HasSuffix(parser, "-s") {
-		if err := jc.Stream(ctx, parser, in, func(r jc.Record) error { return encode(r.Data) }, opts...); err != nil {
+		if err := jc.Stream(ctx, parser, in, func(r jc.Record) error {
+			if meta || recoverLine {
+				bounds.annotate(parser, r.Data, meta, recoverLine)
+			}
+			return encode(r.Data)
+		}, opts...); err != nil {
 			return fail(err)
 		}
 		return status
@@ -98,6 +123,9 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 	res, err := jc.ParseReader(ctx, parser, in, opts...)
 	if err != nil {
 		return status + fail(err)
+	}
+	if meta {
+		bounds.annotate(res.Parser, res.Data, true, false)
 	}
 	if err = encode(res.Data); err != nil {
 		return status + fail(err)

@@ -1,0 +1,150 @@
+package jc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var dmiHeader = regexp.MustCompile("^Handle ([^,]+), DMI type ([0-9]+), ([0-9]+) bytes")
+
+func dmi(ctx context.Context, b []byte, o Options) (any, error) {
+	rows := []any{}
+	var row, values map[string]any
+	key := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		text := strings.TrimSpace(line)
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		if m := dmiHeader.FindStringSubmatch(text); m != nil {
+			values = map[string]any{}
+			row = map[string]any{"handle": m[1], "type": number(m[2], o.Raw), "bytes": number(m[3], o.Raw), "values": values}
+			rows = append(rows, row)
+			key = ""
+			continue
+		}
+		if row == nil {
+			continue
+		}
+		if row["description"] == nil {
+			row["description"] = text
+			continue
+		}
+		if strings.HasPrefix(line, "\t\t") && key != "" {
+			list, _ := values[key].([]string)
+			values[key] = append(list, text)
+			continue
+		}
+		if k, v, ok := strings.Cut(text, ":"); ok {
+			key = strings.ToLower(strings.ReplaceAll(k, " ", "_"))
+			values[key] = strings.TrimSpace(v)
+		}
+	}
+	return rows, nil
+}
+func pciIDs(ctx context.Context, b []byte, _ Options) (any, error) {
+	vendors := map[string]any{}
+	var vendor, device map[string]any
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if strings.HasPrefix(line, "C ") {
+			break
+		}
+		if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return nil, errors.New("invalid PCI entry")
+		}
+		key := "_" + fields[0]
+		switch {
+		case strings.HasPrefix(line, "\t\t"):
+			if device == nil || len(fields) < 3 {
+				return nil, errors.New("missing PCI device")
+			}
+			device[key+"_"+fields[1]] = strings.Join(fields[2:], " ")
+		case strings.HasPrefix(line, "\t"):
+			if vendor == nil {
+				return nil, errors.New("missing PCI vendor")
+			}
+			device = map[string]any{"device_name": strings.Join(fields[1:], " ")}
+			vendor[key] = device
+		default:
+			vendor = map[string]any{"vendor_name": strings.Join(fields[1:], " ")}
+			vendors[key] = vendor
+			device = nil
+		}
+	}
+	return map[string]any{"vendors": vendors}, nil
+}
+
+var dirRow = regexp.MustCompile("^([0-9/.-]+) +([0-9:]+(?: [AP]M)?) +([0-9,]+|<DIR>) +(.+)$")
+
+func windowsDir(ctx context.Context, b []byte, o Options) (any, error) {
+	rows := []any{}
+	parent := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		text := strings.TrimSpace(line)
+		if strings.HasPrefix(text, "Directory of ") {
+			parent = strings.TrimPrefix(text, "Directory of ")
+			continue
+		}
+		m := dirRow.FindStringSubmatch(text)
+		if m == nil {
+			continue
+		}
+		row := map[string]any{"parent": parent, "date": m[1], "time": m[2], "dir": m[3] == "<DIR>", "filename": m[4], "size": m[3]}
+		if !o.Raw {
+			row["size"] = number(strings.ReplaceAll(m[3], ",", ""), false)
+			if m[3] == "<DIR>" {
+				row["size"] = nil
+			}
+			row["epoch"] = nil
+			if t, err := time.ParseInLocation("01/02/2006 03:04 PM", m[1]+" "+m[2], time.Local); err == nil {
+				row["epoch"] = t.Unix()
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+func netrc(ctx context.Context, b []byte, _ Options) (any, error) {
+	rows := []any{}
+	var row map[string]any
+	f := strings.Fields(string(b))
+	for i := 0; i < len(f); i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		k := f[i]
+		if k == "machine" || k == "default" {
+			row = map[string]any{"machine": "default", "login": nil, "password": nil, "account": nil, "macdef": nil, "definition": nil}
+			rows = append(rows, row)
+			if k == "default" {
+				continue
+			}
+		}
+		i++
+		if i == len(f) || row == nil {
+			return nil, fmt.Errorf("invalid netrc field %d", i)
+		}
+		if _, ok := row[k]; !ok {
+			return nil, errors.New("unknown netrc directive")
+		}
+		row[k] = f[i]
+	}
+	return rows, nil
+}

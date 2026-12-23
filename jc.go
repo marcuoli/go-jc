@@ -116,6 +116,9 @@ func Parsers() ([]string, error) {
 		return nil, err
 	}
 	names := slices.Clone(reg.Commands())
+	names = append(names, "top-s")
+	names = append(names, "nfsiostat-s", "ping-s", "rsync-s", "stat-s")
+	names = append(names, "vmstat-s", "iostat-s", "mpstat-s", "pidstat-s", "ls-s")
 	names = append(names, "git-log-s", "mbox-s", "cef-s")
 	names = append(names, "csv-s", "csv-ih-s", "tsv-s", "tsv-ih-s")
 	names = append(names, "syslog-s", "syslog-bsd-s", "clf-s", "traceroute-s")
@@ -194,7 +197,14 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 			detected.Variant = res.Variant
 			return detected, err
 		}
-		v, e := engine.Parse(def, input, engine.Options{Raw: o.Raw, MaxInputSize: o.MaxBytes})
+		raw := o.Raw
+		switch res.Parser {
+		case "blkid", "proc", "swapon", "getfacl", "xrandr":
+			raw = false
+		case "ps":
+			raw = true
+		}
+		v, e := engine.Parse(def, input, engine.Options{Raw: raw, MaxInputSize: o.MaxBytes})
 		if e != nil {
 			res.State = Invalid
 			return res, e
@@ -209,6 +219,8 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 		err = decoder.Decode(&res.Data)
 		if res.Parser == "df" {
 			adaptDF(res.Data, res.Variant, o.Raw)
+		} else if err == nil {
+			res.Data = adaptResult(res.Parser, res.Data, o.Raw, input)
 		}
 	}
 	if err != nil {

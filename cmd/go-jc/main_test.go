@@ -15,6 +15,9 @@ func TestCLI(t *testing.T) {
 		{[]string{"--env", "-r"}, "A=x\n", "{\"A\":\"x\"}\n", 0},
 		{[]string{"--csv-s"}, "a,b\n1,2\n3,4\n", "{\"a\":\"1\",\"b\":\"2\"}\n{\"a\":\"3\",\"b\":\"4\"}\n", 0},
 		{[]string{"--unknown-parser"}, "x", "", 100},
+		{[]string{"1:2", "--env"}, "A=1\nB=2\nC=3\n", "[{\"name\":\"B\",\"value\":\"2\"}]\n", 0},
+		{[]string{"-1:", "--env", "-r"}, "A=1\nB=2\nC=3", "{\"C\":\"3\"}\n", 0},
+		{[]string{"--syslog-s", "-qq"}, "abc\n", "{\"_jc_meta\":{\"error\":\"ParseError: Not syslog data\",\"line\":\"abc\",\"success\":false}}\n", 0},
 	} {
 		var out, stderr bytes.Buffer
 		status := run(tc.args, strings.NewReader(tc.input), &out, &stderr)
