@@ -104,10 +104,21 @@ func config(name string) Parser {
 			f := strings.Fields(line)
 			switch name {
 			case "fstab":
-				if len(f) < 6 {
+				if len(f) < 3 {
 					return nil, invalid
 				}
-				rows = append(rows, map[string]any{"fs_spec": f[0], "fs_file": f[1], "fs_vfstype": f[2], "fs_mntops": f[3], "fs_freq": number(f[4], o.Raw), "fs_passno": number(f[5], o.Raw)})
+				r := map[string]any{"fs_spec": unescapeMount(f[0]), "fs_file": unescapeMount(f[1]), "fs_vfstype": unescapeMount(f[2]), "fs_mntops": nil, "fs_freq": number("0", o.Raw), "fs_passno": number("0", o.Raw)}
+				for i, key := range []string{"fs_mntops", "fs_freq", "fs_passno"} {
+					if len(f) <= 3+i || strings.HasPrefix(f[i+3], "#") {
+						break
+					}
+					if i == 0 {
+						r[key] = unescapeMount(f[i+3])
+					} else {
+						r[key] = number(f[i+3], o.Raw)
+					}
+				}
+				rows = append(rows, r)
 			case "resolve-conf":
 				if len(f) < 2 {
 					return nil, invalid

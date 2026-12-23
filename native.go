@@ -56,7 +56,7 @@ var native = map[string]Parser{
 	"syslog": table("syslog"), "syslog-bsd": table("syslog-bsd"), "clf": table("clf"),
 	"xml": parseXML, "toml": parseTOML, "semver": parseVersion, "email-address": parseEmail, "path": parsePath, "path-list": parsePaths,
 	"arp": parseARP, "route": parseRoute, "blkid": parseBlkid,
-	"fstab": config("fstab"), "mount": parseMount, "resolve-conf": config("resolve-conf"), "hashsum": config("hashsum"),
+	"lsof": storageRows("lsof"), "lsattr": storageRows("lsattr"), "swapon": storageRows("swapon"), "fstab": config("fstab"), "mount": parseMount, "resolve-conf": config("resolve-conf"), "hashsum": config("hashsum"),
 	"ini": config("ini"), "ini-dup": config("ini-dup"), "kv-dup": config("kv-dup"), "lsb-release": config("lsb-release"),
 	"tnsnames": parseTNS,
 	"free":     parseFree, "yaml": parseYAML,
