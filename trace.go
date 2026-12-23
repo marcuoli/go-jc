@@ -9,15 +9,17 @@ import (
 	"io"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
-var traceHeader = regexp.MustCompile("^traceroute to (\\S+) \\(([^)]+)\\), (\\d+) hops max, (\\d+) byte packets")
+var traceHeader = regexp.MustCompile("^traceroute6? to (\\S+) +\\(([^)]+)\\)(?: from [^,]+)?, (?:\\S+ )?(\\d+) hops max, (\\d+) byte packets")
 
 func streamTrace(ctx context.Context, r io.Reader, raw bool, emit func(Record) error) error {
 	scanner := bufio.NewScanner(contextReader{ctx, r})
 	scanner.Buffer(nil, 1<<20)
 	seen := false
+	var pending object
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -27,19 +29,42 @@ func streamTrace(ctx context.Context, r io.Reader, raw bool, emit func(Record) e
 			continue
 		}
 		if !seen {
+			if strings.HasPrefix(line, "traceroute") && !traceHeader.MatchString(line) {
+				continue
+			}
+			if strings.Contains(line, "Warning:") {
+				continue
+			}
 			m := traceHeader.FindStringSubmatch(line)
-			if m == nil {
+			if m == nil && (line[0] < '0' || line[0] > '9') {
 				return errors.New("invalid traceroute header")
 			}
-			header := map[string]any{"type": "header", "destination_ip": m[2], "destination_name": m[1], "max_hops": number(m[3], raw), "data_bytes": number(m[4], raw)}
+			header := object{"type": "header", "destination_ip": nil, "destination_name": nil, "max_hops": nil, "data_bytes": nil}
+			if m != nil {
+				header["destination_ip"], header["destination_name"], header["max_hops"], header["data_bytes"] = m[2], m[1], number(m[3], raw), number(m[4], raw)
+			}
 			if err := emit(Record{Data: header}); err != nil {
 				return err
 			}
 			seen = true
-			continue
+			if m != nil {
+				continue
+			}
 		}
 		fields := strings.Fields(line)
 		probes := []any{}
+		_, err := strconv.Atoi(fields[0])
+		if pending != nil && (err != nil || strings.HasPrefix(scanner.Text(), "    ")) {
+			probes = pending["probes"].([]any)
+			fields = append([]string{asText(pending["hop"])}, fields...)
+		} else {
+			if pending != nil {
+				if err := emit(Record{Data: pending}); err != nil {
+					return err
+				}
+			}
+			pending = object{"type": "hop", "hop": number(fields[0], raw)}
+		}
 		var host, ip, asn any
 		for i := 1; i < len(fields); i++ {
 			token := fields[i]
@@ -51,28 +76,36 @@ func streamTrace(ctx context.Context, r io.Reader, raw bool, emit func(Record) e
 					probes[len(probes)-1].(map[string]any)["annotation"] = token
 				}
 			case strings.HasPrefix(token, "["):
-				asn = strings.Trim(token, "[]")
+				asn = number(strings.TrimPrefix(strings.Trim(token, "[]"), "AS"), raw)
+				if token == "[*]" {
+					asn = nil
+				}
 			case i+1 < len(fields) && fields[i+1] == "ms":
-				probes = append(probes, map[string]any{"ip": ip, "name": host, "asn": asn, "annotation": nil, "rtt": decimal(token, raw)})
+				probes = append(probes, map[string]any{"ip": ip, "name": host, "asn": asn, "annotation": nil, "rtt": rate(token, raw)})
 				i++
 			default:
 				addr := strings.Trim(token, "()")
+				if i+1 < len(fields) && strings.HasPrefix(fields[i+1], "(") {
+					host = token
+					continue
+				}
 				if _, err := netip.ParseAddr(addr); err == nil {
 					ip = addr
 					if addr == token {
 						host = nil
 					}
 				} else {
-					host = token
+					host, ip = nil, nil
 				}
 			}
 		}
 		if len(fields) < 2 {
 			return fmt.Errorf("missing probes at hop %s", fields[0])
 		}
-		if err := emit(Record{Data: map[string]any{"type": "hop", "hop": number(fields[0], raw), "probes": probes}}); err != nil {
-			return err
-		}
+		pending["probes"] = probes
+	}
+	if pending != nil && scanner.Err() == nil {
+		return emit(Record{Data: pending})
 	}
 	return scanner.Err()
 }

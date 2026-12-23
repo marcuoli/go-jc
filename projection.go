@@ -10,60 +10,6 @@ import (
 func obj(v any) object    { r, _ := v.(object); return r }
 func entries(v any) []any { r, _ := v.([]any); return r }
 
-func dnsReplies(data object, raw bool) any {
-	rows := []any{}
-	for _, item := range entries(data["replies"]) {
-		reply := obj(item)
-		header := obj(reply["header"])
-		if header == nil {
-			continue
-		}
-		row := object{"id": header["id"], "opcode": header["opcode"], "status": header["status"], "flags": header["flags"]}
-		if raw {
-			row["flags"] = strings.Fields(asText(header["flags"]))
-		}
-		for _, k := range []string{"question", "answer", "authority", "additional"} {
-			key := k
-			if k == "question" {
-				key = "query"
-			}
-			row[key+"_num"] = header[k+"_count"]
-			source := k
-			if k == "answer" {
-				source = "answers"
-			}
-			if records := entries(reply[source]); len(records) > 0 {
-				if k == "question" {
-					row[k] = records[0]
-				} else {
-					row[k] = records
-				}
-			}
-		}
-		stats := obj(reply["statistics"])
-		if stats != nil {
-			row["rcvd"] = stats["message_size"]
-			row["query_time"] = stats["query_time_ms"]
-			if raw && row["query_time"] != nil {
-				row["query_time"] = asText(row["query_time"]) + " msec"
-			}
-			if host := asText(stats["server_name"]); host != "" {
-				row["server"] = asText(stats["server"]) + "(" + host + ")"
-			} else {
-				row["server"] = stats["server"]
-			}
-			row["when"] = stats["when"]
-			if !raw {
-				if ts, err := time.Parse(time.UnixDate, asText(stats["when"])); err == nil {
-					row["when_epoch"] = localEpoch(ts)
-					row["when_epoch_utc"] = ts.Unix()
-				}
-			}
-		}
-		rows = append(rows, row)
-	}
-	return rows
-}
 func ethernet(data object, raw bool) any {
 	row := object{"name": obj(data["interface"])["name"]}
 	for k, v := range obj(data["settings"]) {

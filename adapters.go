@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 )
 
 type object = map[string]any
@@ -65,17 +64,6 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 			row["name"] = key
 			row["asked"] = row["seen"] == true || row["seen"] == "*"
 			delete(row, "seen")
-		case "ps":
-			if strings.Contains(strings.SplitN(string(input), "\n", 2)[0], "CMD") {
-				rename(row, "command", "cmd")
-			}
-			if !raw {
-				for _, k := range []string{"pid", "ppid", "uid", "gid", "vsz", "rss", "cpu", "mem"} {
-					if s, ok := row[k].(string); ok {
-						row[k] = decimal(s, false)
-					}
-				}
-			}
 		case "file":
 			rename(row, "file", "filename")
 		case "findmnt":
@@ -149,14 +137,7 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 			}
 		case "wc":
 			rename(row, "bytes", "characters")
-		case "who":
-			rename(row, "line", "tty")
-			rename(row, "comment", "from")
-			if !raw {
-				if t, err := time.ParseInLocation("2006-01-02 15:04", asText(row["time"]), time.Local); err == nil {
-					row["epoch"] = t.Unix()
-				}
-			}
+
 		}
 	}
 	switch name {
@@ -209,7 +190,8 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 	return rows
 }
 
-func adaptResult(name string, data any, raw bool, input []byte) any {
+func adaptResult(name string, data any, opts Options, input []byte) any {
+	raw := opts.Raw
 	if rows, ok := data.([]any); ok {
 		return adaptRows(name, rows, raw, input)
 	}
@@ -222,8 +204,6 @@ func adaptResult(name string, data any, raw bool, input []byte) any {
 		return archiveListing(row, raw, input)
 	case "ethtool":
 		return ethernet(row, raw)
-	case "dig":
-		return dnsReplies(row, raw)
 	case "id":
 		if raw {
 			for _, k := range []string{"gid", "uid", "groups"} {

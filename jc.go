@@ -237,7 +237,7 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 		if res.Parser == "df" {
 			adaptDF(res.Data, res.Variant, o.Raw)
 		} else if err == nil {
-			res.Data = adaptResult(res.Parser, res.Data, o.Raw, input)
+			res.Data = adaptResult(res.Parser, res.Data, o, input)
 		}
 	}
 	if err != nil {

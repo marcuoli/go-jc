@@ -90,7 +90,8 @@ func TestUpstreamPairs(t *testing.T) {
 				var opts []jc.Option
 				// Upstream RAID fixtures pair 2022-08-07 21:15:49 with
 				// 1659932149 (04:15:49 UTC). All dated examples use UTC-7.
-				if name == "mdadm" || name == "vmstat" || name == "ls" || name == "git-log" {
+				switch name {
+				case "mdadm", "vmstat", "ls", "git-log", "dig", "last", "who", "date", "syslog", "mbox", "timedatectl":
 					loc, e := time.LoadLocation("America/Los_Angeles")
 					if e != nil {
 						t.Fatal(e)
