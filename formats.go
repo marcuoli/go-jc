@@ -1,0 +1,220 @@
+package jc
+
+import (
+	"bytes"
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/mail"
+	"path"
+	"regexp"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+func parseTOML(_ context.Context, b []byte, _ Options) (any, error) {
+	var v map[string]any
+	err := toml.Unmarshal(b, &v)
+	return v, err
+}
+
+func parseXML(ctx context.Context, b []byte, o Options) (any, error) {
+	d := xml.NewDecoder(contextReader{ctx, bytes.NewReader(b)})
+	prefix := "@"
+	if o.Raw {
+		prefix = "_"
+	}
+	type element struct {
+		name   string
+		fields map[string]any
+		text   strings.Builder
+	}
+	root := &element{fields: map[string]any{}}
+	stack := []*element{root}
+	for {
+		tok, err := d.Token()
+		if err == io.EOF {
+			if len(root.fields) == 0 {
+				return nil, errors.New("missing XML root")
+			}
+			return root.fields, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		current := stack[len(stack)-1]
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if len(stack) == 1 && len(root.fields) > 0 {
+				return nil, errors.New("multiple XML roots")
+			}
+			child := &element{name: t.Name.Local, fields: map[string]any{}}
+			for _, attr := range t.Attr {
+				child.fields[prefix+attr.Name.Local] = attr.Value
+			}
+			stack = append(stack, child)
+		case xml.CharData:
+			current.text.Write(t)
+		case xml.EndElement:
+			stack = stack[:len(stack)-1]
+			parent := stack[len(stack)-1].fields
+			var value any
+			if text := strings.TrimSpace(current.text.String()); text != "" {
+				if len(current.fields) == 0 {
+					value = text
+				} else {
+					current.fields["#text"] = text
+				}
+			}
+			if len(current.fields) > 0 {
+				value = current.fields
+			}
+			if old, ok := parent[current.name]; ok {
+				items, ok := old.([]any)
+				if !ok {
+					items = []any{old}
+				}
+				value = append(items, value)
+			}
+			parent[current.name] = value
+		}
+	}
+}
+
+func config(name string) Parser {
+	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		obj := map[string]any{}
+		section := obj
+		rows := []any{}
+		for i, line := range strings.Split(string(b), "\n") {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+				continue
+			}
+			invalid := fmt.Errorf("invalid %s line %d", name, i+1)
+			f := strings.Fields(line)
+			switch name {
+			case "fstab":
+				if len(f) < 6 {
+					return nil, invalid
+				}
+				rows = append(rows, map[string]any{"fs_spec": f[0], "fs_file": f[1], "fs_vfstype": f[2], "fs_mntops": f[3], "fs_freq": number(f[4], o.Raw), "fs_passno": number(f[5], o.Raw)})
+			case "mount":
+				if len(f) != 6 || f[1] != "on" || f[3] != "type" {
+					return nil, invalid
+				}
+				rows = append(rows, map[string]any{"filesystem": f[0], "mount_point": f[2], "type": f[4], "options": strings.Split(strings.Trim(f[5], "()"), ",")})
+			case "resolve-conf":
+				if len(f) < 2 {
+					return nil, invalid
+				}
+				switch f[0] {
+				case "nameserver":
+					list, _ := obj["nameservers"].([]string)
+					obj["nameservers"] = append(list, f[1])
+				case "domain":
+					obj["domain"] = f[1]
+				default:
+					obj[f[0]] = f[1:]
+				}
+			case "hashsum":
+				hash, tail, ok := strings.Cut(line, " ")
+				if !ok || len(tail) < 2 {
+					return nil, invalid
+				}
+				mode := tail[:1]
+				if !o.Raw {
+					if mode == "*" {
+						mode = "binary"
+					} else {
+						mode = "text"
+					}
+				}
+				rows = append(rows, map[string]any{"hash": hash, "filename": tail[1:], "mode": mode})
+			default:
+				if strings.HasPrefix(name, "ini") && strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+					key := line[1 : len(line)-1]
+					section, _ = obj[key].(map[string]any)
+					if section == nil {
+						section = map[string]any{}
+						obj[key] = section
+					}
+					continue
+				}
+				sep := "="
+				if name == "lsb-release" {
+					sep = ":"
+				}
+				key, value, ok := strings.Cut(line, sep)
+				if !ok {
+					return nil, invalid
+				}
+				key = strings.TrimSpace(key)
+				value = strings.TrimSpace(value)
+				if strings.HasSuffix(name, "-dup") {
+					values, _ := section[key].([]string)
+					section[key] = append(values, value)
+				} else {
+					section[key] = value
+				}
+			}
+		}
+		if name == "fstab" || name == "mount" || name == "hashsum" {
+			return rows, nil
+		}
+		return obj, nil
+	}
+}
+
+var versionPattern = regexp.MustCompile("^([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:-([0-9a-zA-Z.-]+))?(?:[+]([0-9a-zA-Z.-]+))?$")
+
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+func parseVersion(_ context.Context, b []byte, o Options) (any, error) {
+	m := versionPattern.FindStringSubmatch(strings.TrimSpace(string(b)))
+	if m == nil {
+		return nil, errors.New("invalid semantic version")
+	}
+	return map[string]any{"major": number(m[1], o.Raw), "minor": number(m[2], o.Raw), "patch": number(m[3], o.Raw), "prerelease": nullable(m[4]), "build": nullable(m[5])}, nil
+}
+func parseEmail(_ context.Context, b []byte, _ Options) (any, error) {
+	a, err := mail.ParseAddress(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil, err
+	}
+	local, domain, _ := strings.Cut(a.Address, "@")
+	user, plus, _ := strings.Cut(local, "+")
+	return map[string]any{"local": local, "username": user, "local_plus_suffix": nullable(plus), "display_name": nullable(a.Name), "domain": domain}, nil
+}
+func pathData(s string) any {
+	name := path.Base(s)
+	ext := path.Ext(name)
+	if ext == name {
+		ext = ""
+	}
+	parts := strings.Split(s, "/")
+	if strings.HasPrefix(s, "/") {
+		parts[0] = "/"
+	}
+	return map[string]any{"path": s, "parent": path.Dir(s), "filename": name, "stem": strings.TrimSuffix(name, ext), "extension": strings.TrimPrefix(ext, "."), "path_list": parts}
+}
+func parsePath(_ context.Context, b []byte, _ Options) (any, error) {
+	return pathData(strings.TrimSpace(string(b))), nil
+}
+func parsePaths(_ context.Context, b []byte, _ Options) (any, error) {
+	paths := []any{}
+	for _, s := range strings.Split(strings.TrimSpace(string(b)), ":") {
+		paths = append(paths, pathData(s))
+	}
+	return paths, nil
+}

@@ -1,0 +1,196 @@
+package jc
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"go.yaml.in/yaml/v3"
+	"io"
+	"strconv"
+	"strings"
+)
+
+var native = map[string]Parser{
+	"syslog": table("syslog"), "syslog-bsd": table("syslog-bsd"), "clf": table("clf"),
+	"xml": parseXML, "toml": parseTOML, "semver": parseVersion, "email-address": parseEmail, "path": parsePath, "path-list": parsePaths,
+	"fstab": config("fstab"), "mount": config("mount"), "resolve-conf": config("resolve-conf"), "hashsum": config("hashsum"),
+	"ini": config("ini"), "ini-dup": config("ini-dup"), "kv-dup": config("kv-dup"), "lsb-release": config("lsb-release"),
+	"tnsnames": parseTNS,
+	"free":     parseFree, "yaml": parseYAML,
+	"hosts": lines("hosts"), "os-release": lines("os-release"), "env": lines("env"),
+	"sysctl": lines("sysctl"), "kv": lines("kv"), "passwd": lines("passwd"), "group": lines("group"),
+	"csv": table("csv"), "csv-ih": table("csv-ih"), "tsv": table("tsv"), "tsv-ih": table("tsv-ih"),
+}
+
+func parseYAML(_ context.Context, b []byte, _ Options) (any, error) {
+	docs := []any{}
+	d := yaml.NewDecoder(bytes.NewReader(b))
+	for {
+		var data any
+		if err := d.Decode(&data); err == io.EOF {
+			return docs, nil
+		} else if err != nil {
+			return nil, err
+		}
+		docs = append(docs, data)
+	}
+}
+func number(s string, raw bool) any {
+	if raw {
+		return s
+	}
+	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return i
+	}
+	return s
+}
+func parseFree(ctx context.Context, b []byte, o Options) (any, error) {
+	rows := []any{}
+	var header []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if header == nil {
+			if fields[0] != "total" {
+				return nil, errors.New("missing free header")
+			}
+			header = fields
+			continue
+		}
+		if !strings.HasSuffix(fields[0], ":") || len(fields) < 4 || len(fields) > len(header)+1 {
+			return nil, errors.New("invalid free row")
+		}
+		row := map[string]any{"type": strings.TrimSuffix(fields[0], ":")}
+		for i, s := range fields[1:] {
+			row[strings.ReplaceAll(header[i], "/", "_")] = number(s, o.Raw)
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+func lines(name string) Parser {
+	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		rows := []any{}
+		obj := map[string]any{}
+		for i, line := range strings.Split(string(b), "\n") {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			line = strings.TrimSuffix(line, "\r")
+			if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			bad := fmt.Errorf("invalid %s line %d", name, i+1)
+			switch name {
+			case "hosts":
+				text, _, _ := strings.Cut(line, "#")
+				fields := strings.Fields(text)
+				if len(fields) < 2 {
+					return nil, bad
+				}
+				rows = append(rows, map[string]any{"ip": fields[0], "hostname": fields[1:]})
+			case "passwd", "group":
+				f := strings.Split(line, ":")
+				if name == "passwd" {
+					if len(f) != 7 {
+						return nil, bad
+					}
+					rows = append(rows, map[string]any{"username": f[0], "password": f[1], "uid": number(f[2], o.Raw), "gid": number(f[3], o.Raw), "comment": f[4], "home": f[5], "shell": f[6]})
+				} else {
+					if len(f) != 4 {
+						return nil, bad
+					}
+					var members any = strings.Split(f[3], ",")
+					if !o.Raw {
+						members = strings.FieldsFunc(f[3], func(r rune) bool { return r == ',' })
+					}
+					rows = append(rows, map[string]any{"group_name": f[0], "password": f[1], "gid": number(f[2], o.Raw), "members": members})
+				}
+			default:
+				k, v, ok := strings.Cut(line, "=")
+				if !ok {
+					return nil, bad
+				}
+				if name != "env" {
+					k = strings.TrimSpace(k)
+					v = strings.TrimSpace(v)
+				}
+				switch {
+				case name == "env" && !o.Raw:
+					rows = append(rows, map[string]any{"name": k, "value": v})
+				case name == "sysctl":
+					obj[k] = number(v, o.Raw)
+				case name == "os-release" && !o.Raw:
+					obj[k] = strings.Trim(v, "\"'")
+				default:
+					obj[k] = v
+				}
+			}
+		}
+		if name == "sysctl" || name == "kv" || name == "os-release" || name == "env" && o.Raw {
+			return obj, nil
+		}
+		return rows, nil
+	}
+}
+
+type Record struct{ Data any }
+
+func table(name string) Parser {
+	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		rows := []any{}
+		err := Stream(ctx, name+"-s", bytes.NewReader(b), func(r Record) error { rows = append(rows, r.Data); return nil }, WithRaw(o.Raw))
+		return rows, err
+	}
+}
+
+// Stream emits delimited records as they arrive. The caller retains ownership of the reader.
+func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) error, opts ...Option) error {
+	switch name {
+	case "syslog-s", "syslog-bsd-s", "clf-s":
+		return streamLog(ctx, strings.TrimSuffix(name, "-s"), r, options(opts).Raw, emit)
+	case "csv-s", "csv-ih-s", "tsv-s", "tsv-ih-s":
+	default:
+		return fmt.Errorf("unsupported stream %q", name)
+	}
+	d := csv.NewReader(contextReader{ctx, r})
+	if strings.HasPrefix(name, "tsv") {
+		d.Comma = '\t'
+	}
+	var header []string
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		fields, err := d.Read()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if header == nil {
+			if !strings.Contains(name, "-ih-") {
+				header = fields
+				continue
+			}
+			for i := range fields {
+				header = append(header, "c"+strconv.Itoa(i))
+			}
+		}
+		row := make(map[string]any, len(header))
+		for i, key := range header {
+			row[key] = fields[i]
+		}
+		if err = emit(Record{Data: row}); err != nil {
+			return err
+		}
+	}
+}

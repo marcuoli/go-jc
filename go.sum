@@ -1,0 +1,6 @@
+github.com/nao1215/jsonize v0.10.0 h1:eqFxj+Qgu6MIMtjYxLl4P2/Za6B9mZ+QauysEcjaLBQ=
+github.com/nao1215/jsonize v0.10.0/go.mod h1:OXHieajWySZWBgJ6U7BGoGiToiiWg0JY8Yk8vUkmoRA=
+github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
+github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
+go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
+go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
