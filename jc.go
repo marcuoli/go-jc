@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nao1215/jsonize/pkg/engine"
 	"github.com/nao1215/jsonize/pkg/registry"
@@ -55,6 +56,7 @@ func (r Result) Decode(dst any) error {
 }
 
 type Options struct {
+	Location *time.Location
 	Strict   bool
 	Raw      bool
 	Platform string
@@ -63,6 +65,15 @@ type Options struct {
 }
 type Option func(*Options)
 
+// WithLocation specifies the capture host's timezone for mdadm wall-clock timestamps.
+func WithLocation(loc *time.Location) Option {
+	return func(o *Options) {
+		if loc != nil {
+			o.Location = loc
+		}
+	}
+}
+
 func WithStrict(enabled bool) Option { return func(o *Options) { o.Strict = enabled } }
 
 func WithRaw(raw bool) Option        { return func(o *Options) { o.Raw = raw } }
@@ -70,7 +81,7 @@ func WithPlatform(os string) Option  { return func(o *Options) { o.Platform = os
 func WithVariant(name string) Option { return func(o *Options) { o.Variant = name } }
 func WithMaxBytes(n int64) Option    { return func(o *Options) { o.MaxBytes = n } }
 func options(opts []Option) Options {
-	o := Options{MaxBytes: 64 << 20}
+	o := Options{MaxBytes: 64 << 20, Location: time.Local}
 	for _, f := range opts {
 		f(&o)
 	}

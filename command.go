@@ -46,7 +46,7 @@ func capture(name string) Parser {
 			}
 			rows = append(rows, item)
 			return nil
-		}, WithRaw(o.Raw))
+		}, WithRaw(o.Raw), WithLocation(o.Location))
 		if err != nil {
 			return nil, err
 		}
@@ -168,14 +168,35 @@ var partitionHeader = regexp.MustCompile("^Disk (.+): (.+), ([0-9]+) bytes, ([0-
 func disks(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
 	var row object
+	var cols []string
 	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		text := strings.TrimSpace(line)
-		if m := partitionHeader.FindStringSubmatch(text); m != nil {
-			row = object{"disk": m[1], "disk_size": m[2], "bytes": number(m[3], o.Raw), "sectors": number(m[4], o.Raw), "partitions": []any{}}
+		if m := partitionHeader.FindStringSubmatch(strings.Replace(text, "Unpartitioned space ", "Disk ", 1)); m != nil {
+			prefix := ""
+			if strings.HasPrefix(text, "Unpartitioned") {
+				prefix = "free_"
+			}
+			row = object{"disk": m[1], prefix + "disk_size": m[2], prefix + "bytes": number(m[3], o.Raw), prefix + "sectors": number(m[4], o.Raw)}
+			cols = nil
 			rows = append(rows, row)
+			continue
+		}
+		if disk, ok := strings.CutPrefix(text, "# partition table of "); ok {
+			row = object{"disk": disk}
+			cols = nil
+			rows = append(rows, row)
+			continue
+		}
+		if strings.HasPrefix(text, "Disk ") && strings.Contains(text, " cylinders,") {
+			f := strings.Fields(text)
+			if len(f) >= 8 {
+				row = object{"disk": strings.TrimSuffix(f[1], ":"), "cylinders": number(f[2], o.Raw), "heads": number(f[4], o.Raw), "sectors_per_track": number(f[6], o.Raw)}
+				rows = append(rows, row)
+				cols = nil
+			}
 			continue
 		}
 		if text == "" || row == nil {
@@ -184,7 +205,9 @@ func disks(ctx context.Context, b []byte, o Options) (any, error) {
 		k, v, _ := strings.Cut(text, ": ")
 		f := strings.Fields(v)
 		switch {
-		case k == "Units":
+		case k == "Disk model":
+			row["disk_model"] = strings.TrimSpace(v)
+		case k == "Units" || k == "unit":
 			row["units"] = v
 		case k == "Disklabel type":
 			row["disk_label_type"] = v
@@ -196,23 +219,60 @@ func disks(ctx context.Context, b []byte, o Options) (any, error) {
 		case strings.HasPrefix(k, "I/O size") && len(f) > 3:
 			row["min_io_size"] = number(f[0], o.Raw)
 			row["optimal_io_size"] = number(f[3], o.Raw)
-		case strings.HasPrefix(text, "/dev/"):
-			fields := strings.Fields(text)
-			boot := len(fields) > 1 && fields[1] == "*"
-			if boot {
-				fields = append(fields[:1], fields[2:]...)
-			}
-			if len(fields) < 7 {
-				return nil, errors.New("invalid sfdisk partition")
-			}
-			part := object{"device": fields[0], "boot": boot, "start": number(fields[1], o.Raw), "end": number(fields[2], o.Raw), "sectors": number(fields[3], o.Raw), "size": fields[4], "id": fields[5], "type": strings.Join(fields[6:], " ")}
-			if o.Raw {
-				part["boot"] = nil
-				if boot {
-					part["boot"] = "*"
+		case strings.HasPrefix(text, "Device ") || strings.HasPrefix(text, "Start "):
+			cols = strings.Fields(strings.ToLower(strings.ReplaceAll(text, "#", "")))
+		case strings.HasPrefix(text, "/dev/") || len(cols) > 0 && cols[0] == "start" && text[0] >= '0' && text[0] <= '9':
+			part := object{}
+			if strings.Contains(text, " : ") {
+				part["device"] = strings.TrimSpace(k)
+				part["boot"] = false
+				for _, flag := range strings.Split(v, ",") {
+					key, val, _ := strings.Cut(strings.TrimSpace(flag), "=")
+					val = strings.TrimSpace(val)
+					switch key {
+					case "Id":
+						part["id"] = val
+					case "bootable":
+						part["boot"] = true
+					case "start", "size":
+						part[key] = number(val, o.Raw)
+					}
+				}
+			} else {
+				values := strings.Fields(text)
+				for _, col := range cols {
+					if len(values) == 0 {
+						return nil, errors.New("invalid sfdisk partition")
+					}
+					value := values[0]
+					if col == "boot" {
+						boot := value == "*"
+						if o.Raw {
+							part[col] = nil
+							if boot {
+								part[col] = "*"
+							}
+						} else {
+							part[col] = boot
+						}
+						if !boot {
+							continue
+						}
+					} else {
+						switch col {
+						case "type", "system":
+							part[col] = strings.Join(values, " ")
+						case "id", "device", "size":
+							part[col] = value
+						default:
+							part[col] = raidNumber(strings.TrimRight(value, "+-"), o.Raw)
+						}
+					}
+					values = values[1:]
 				}
 			}
-			row["partitions"] = append(row["partitions"].([]any), part)
+			list, _ := row["partitions"].([]any)
+			row["partitions"] = append(list, part)
 		}
 	}
 	return rows, nil

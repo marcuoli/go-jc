@@ -3,10 +3,11 @@ package jc
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
+	"time"
 )
 
 var memoryFields = map[string]string{
@@ -19,7 +20,10 @@ var metricName = strings.NewReplacer("%", "percent_", "/", "_", ":", "", "-", "_
 
 // Each header replaces the active layout. iostat interleaves CPU and
 // device reports. Repeated headers are common in long-running captures.
-func performance(ctx context.Context, name string, r io.Reader, raw bool, emit func(Record) error) error {
+func performance(ctx context.Context, name string, r io.Reader, opts Options, emit func(Record) error) error {
+	raw := opts.Raw
+	disk := false
+	zone := ""
 	input := bufio.NewScanner(contextReader{ctx, r})
 	input.Buffer(nil, 4<<20)
 	var columns []string
@@ -35,7 +39,25 @@ func performance(ctx context.Context, name string, r io.Reader, raw bool, emit f
 		header := false
 		switch name {
 		case "vmstat-s":
+			if strings.Trim(f[0], "-") == "procs" {
+				continue
+			}
+			if strings.Trim(f[0], "-") == "disk" {
+				disk = true
+				continue
+			}
+			if disk && f[0] == "total" {
+				columns = strings.Fields("disk total_reads merged_reads sectors_read reading_ms total_writes merged_writes sectors_written writing_ms current_io io_seconds")
+				if len(f) > 10 {
+					zone = f[10]
+				}
+				continue
+			}
 			header = f[0] == "r" && len(f) > 1 && f[1] == "b"
+			if header && len(f) > 17 {
+				zone = f[len(f)-1]
+				f = f[:len(f)-1]
+			}
 		case "iostat-s":
 			if f[0] == "avg-cpu:" {
 				kind = "cpu"
@@ -51,12 +73,18 @@ func performance(ctx context.Context, name string, r io.Reader, raw bool, emit f
 				f[0] += " " + f[1]
 				f = append(f[:1], f[2:]...)
 			}
-			if len(f) > 1 && f[1] == "CPU" {
+			if len(f) > 1 && (f[1] == "CPU" || f[1] == "NODE") {
 				header = true
 				kind = "cpu"
 				f[0] = "time"
+				if len(f) > 2 && f[2] != "%usr" {
+					kind = "interrupts"
+				}
 			}
 		case "pidstat-s":
+			if f[0] == "#" && f[len(f)-1] != "Command" {
+				continue
+			}
 			if f[0] == "#" {
 				f = f[1:]
 				header = true
@@ -83,6 +111,11 @@ func performance(ctx context.Context, name string, r io.Reader, raw bool, emit f
 			i := len(columns) - 1
 			f = append(f[:i], strings.Join(f[i:], " "))
 		}
+		var stamp string
+		if zone != "" && len(f) == len(columns)+2 {
+			stamp = strings.Join(f[len(columns):], " ")
+			f = f[:len(columns)]
+		}
 		if len(f) != len(columns) {
 			return fmt.Errorf("unexpected %s column count on line %d", name, line)
 		}
@@ -90,18 +123,51 @@ func performance(ctx context.Context, name string, r io.Reader, raw bool, emit f
 		if kind != "" {
 			row["type"] = kind
 		}
-		if name == "vmstat-s" {
+		if name == "vmstat-s" && !disk {
 			for _, k := range memoryFields {
 				row[k] = nil
 			}
 			row["timestamp"] = nil
 			row["timezone"] = nil
 		}
+		if disk {
+			row["timestamp"], row["timezone"] = nil, nil
+		}
+		if stamp != "" {
+			row["timestamp"], row["timezone"] = stamp, zone
+			if !raw {
+				if dt, e := time.ParseInLocation(time.DateTime, stamp, opts.Location); e == nil {
+					row["epoch"] = dt.Unix()
+					row["epoch_utc"] = nil
+					if zone == "UTC" {
+						u, _ := time.Parse(time.DateTime, stamp)
+						row["epoch_utc"] = u.Unix()
+					}
+				}
+			}
+		}
 		for i, k := range columns {
-			if k == "command" || k == "device" {
+			if k == "command" || k == "device" || k == "disk" || name == "mpstat-s" && (k == "cpu" || k == "time" || k == "node") {
 				row[k] = f[i]
+			} else if strings.Contains(f[i], ".") {
+				row[k] = rate(f[i], raw)
 			} else {
 				row[k] = decimal(f[i], raw)
+			}
+		}
+		if name == "mpstat-s" && f[0] == "Average:" {
+			delete(row, "time")
+			row["average"] = true
+			// jc reads the average identifier after the 13-character time field.
+			// Strict callers should reject shifted columns instead of losing digits.
+			if len(input.Text()) > 13 && row["cpu"] != nil {
+				fields := strings.Fields(input.Text()[13:])
+				if len(fields) > 0 {
+					if opts.Strict && row["cpu"] != fields[0] {
+						return fmt.Errorf("shifted mpstat CPU identifier on line %d", line)
+					}
+					row["cpu"] = fields[0]
+				}
 			}
 		}
 		if err := emit(Record{Data: row}); err != nil {
@@ -111,30 +177,136 @@ func performance(ctx context.Context, name string, r io.Reader, raw bool, emit f
 	return input.Err()
 }
 
-func streamLS(ctx context.Context, r io.Reader, raw bool, emit func(Record) error) error {
+var lsEntry = regexp.MustCompile("^(\\S{10,12}) +([0-9?]+) +(\\S+) +(\\S+) +(?:(\\d+), +(\\d+)|(\\S+)) +(\\w{3} +\\d+ +[0-9:]+|\\d{4}-\\d\\d-\\d\\d +\\d\\d:\\d\\d(?::[0-9.]+ +[-+]\\d{4})?|[-+]?\\d+|\\?) (.*)$")
+var lsTotal = regexp.MustCompile("^total +[0-9.?]+[A-Za-z]*$")
+
+func lsRecord(m []string, o Options) object {
+	row := object{"flags": m[1], "links": raidNumber(m[2], o.Raw), "owner": m[3], "group": m[4], "filename": m[9], "date": strings.Join(strings.Fields(m[8]), " ")}
+	if m[5] != "" {
+		row["major_number"], row["minor_number"] = number(m[5], o.Raw), number(m[6], o.Raw)
+	} else {
+		row["size"] = m[7]
+		if !o.Raw {
+			whole, _, _ := strings.Cut(m[7], ".")
+			row["size"] = raidNumber(strings.TrimRight(whole, "KMGTPB"), false)
+		}
+	}
+	if m[8] == "?" {
+		row["date"], row["owner"], row["group"] = nil, nil, nil
+	} else if !o.Raw && strings.Contains("0123456789-", m[8][:1]) {
+		row["epoch"], row["epoch_utc"] = nil, nil
+		if stamp, e := time.ParseInLocation("2006-01-02 15:04", m[8], o.Location); e == nil {
+			row["epoch"] = stamp.Unix()
+		} else if stamp, e := time.Parse("2006-01-02 15:04:05 -0700", m[8]); e == nil {
+			row["epoch"] = stamp.Unix()
+		}
+	}
+	if m[1][0] == 'l' {
+		if file, dest, ok := strings.Cut(m[9], " -> "); ok {
+			row["filename"], row["link_to"] = file, dest
+		}
+	}
+	return row
+}
+
+func streamLS(ctx context.Context, r io.Reader, o Options, emit func(Record) error) error {
 	scanner := bufio.NewScanner(contextReader{ctx, r})
-	for scanner.Scan() {
+	scanner.Buffer(nil, 4<<20)
+	parent := ""
+	var pending object
+	blanks := 0
+	// A filename may itself resemble an ls -l row. Inspect a bounded prefix
+	// before deciding whether plain names or long listings follow.
+	var prefix []string
+	long, plain := false, false
+	for len(prefix) < 32 && scanner.Scan() {
+		s := scanner.Text()
+		prefix = append(prefix, s)
+		if s == "" || lsTotal.MatchString(s) {
+			continue
+		}
+		if lsEntry.MatchString(s) {
+			long = true
+			if len(prefix) >= 3 || lsTotal.MatchString(prefix[0]) {
+				break
+			}
+			continue
+		}
+		if !strings.HasSuffix(s, ":") {
+			plain = true
+			break
+		}
+	}
+	if plain && len(prefix) > 0 && !lsTotal.MatchString(prefix[0]) {
+		long = false
+	}
+	flush := func() error {
+		if pending == nil {
+			return nil
+		}
+		err := emit(Record{Data: pending})
+		pending = nil
+		return err
+	}
+	for len(prefix) > 0 || scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		f := strings.Fields(scanner.Text())
-		if len(f) == 0 || f[0] == "total" {
+		line := scanner.Text()
+		if len(prefix) > 0 {
+			line = prefix[0]
+			prefix = prefix[1:]
+		}
+		if line == "" {
+			blanks++
 			continue
 		}
-		if len(f) < 9 || len(f[0]) < 10 {
-			return errors.New("expected ls -l output")
-		}
-		filename := strings.Join(f[8:], " ")
-		row := map[string]any{"flags": f[0], "links": number(f[1], raw), "owner": f[2], "group": f[3], "size": number(f[4], raw), "date": strings.Join(f[5:8], " "), "filename": filename}
-		if strings.HasPrefix(f[0], "l") {
-			if file, target, ok := strings.Cut(filename, " -> "); ok {
-				row["filename"] = file
-				row["link_to"] = target
+		if strings.HasSuffix(line, ":") && (blanks > 0 || pending == nil && !lsEntry.MatchString(line)) {
+			if err := flush(); err != nil {
+				return err
 			}
+			parent = strings.TrimSuffix(line, ":")
+			blanks = 0
+			continue
 		}
-		if err := emit(Record{Data: row}); err != nil {
+		if pending == nil && long && lsTotal.MatchString(line) {
+			continue
+		}
+		m := lsEntry.FindStringSubmatch(line)
+		if !long {
+			m = nil
+		}
+		if m == nil && long && pending != nil {
+			k := "filename"
+			if pending["link_to"] != nil {
+				k = "link_to"
+			}
+			pending[k] = asText(pending[k]) + strings.Repeat("\n", blanks+1) + line
+			blanks = 0
+			continue
+		}
+		if blanks > 0 && pending != nil && long {
+			pending["filename"] = asText(pending["filename"]) + strings.Repeat("\n", blanks)
+		}
+		if err := flush(); err != nil {
 			return err
 		}
+		if m != nil {
+			pending = lsRecord(m, o)
+			long = true
+		} else {
+			pending = object{"filename": line}
+		}
+		if parent != "" {
+			pending["parent"] = parent
+		}
+		blanks = 0
 	}
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	if blanks > 0 && pending != nil && long {
+		pending["filename"] = asText(pending["filename"]) + strings.Repeat("\n", blanks)
+	}
+	return flush()
 }

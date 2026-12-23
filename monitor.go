@@ -249,6 +249,9 @@ func monitor(ctx context.Context, name string, r io.Reader, raw bool, emit func(
 				return invalid
 			}
 		case "nfsiostat-s":
+			if line == "No NFS mount points were found" {
+				continue
+			}
 			if device, mount, ok := strings.Cut(line, " mounted on "); ok {
 				if err := flush(); err != nil {
 					return err
@@ -259,16 +262,24 @@ func monitor(ctx context.Context, name string, r io.Reader, raw bool, emit func(
 				return invalid
 			} else if f[0] == "ops/s" {
 				section = "ops"
-			} else if f[0] == "read:" || f[0] == "write:" {
+			} else if f[0] == "read:" || f[0] == "write:" || f[0] == "getattr:" || f[0] == "access:" || f[0] == "lookup:" || f[0] == "readdir:" {
 				section = strings.TrimSuffix(f[0], ":")
 			} else if section == "ops" && len(f) == 2 {
 				current["ops_sec"] = rate(f[0], raw)
 				current["rpc_bklog"] = rate(f[1], raw)
-			} else if (section == "read" || section == "write") && len(f) >= 7 {
+			} else if section != "" && section != "ops" && len(f) >= 7 && strings.HasPrefix(f[4], "(") {
 				row := map[string]any{"ops_sec": rate(f[0], raw), "kb_sec": rate(f[1], raw), "kb_op": rate(f[2], raw), "retrans": number(f[3], raw), "retrans_percent": rate(strings.Trim(f[4], "()%"), raw), "avg_rtt_ms": rate(f[5], raw), "avg_exe_ms": rate(f[6], raw)}
+				if len(f) > 7 {
+					row["avg_queue_ms"] = rate(f[7], raw)
+				}
+				if len(f) > 9 {
+					row["errors"] = number(f[8], raw)
+					row["errors_percent"] = rate(strings.Trim(f[9], "()%"), raw)
+				}
 				current[section] = row
+				section = ""
 			} else {
-				return invalid
+				section = ""
 			}
 		default:
 			return errors.New("unsupported monitor stream")

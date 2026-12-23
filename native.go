@@ -17,6 +17,7 @@ import (
 var native = map[string]Parser{
 	"ifconfig": unixInterfaces, "ipconfig": windowsInterfaces, "upower": power,
 	"netstat": parseNetstat,
+	"lsblk":   parseBlocks,
 	"ss":      parseSS,
 	"ls":      capture("ls"), "stat": capture("stat"), "ping": capture("ping"), "rsync": capture("rsync"), "top": capture("top"),
 	"date": clockData("date"), "timedatectl": clockData("timedatectl"), "uptime": clockData("uptime"), "ver": versionText, "sfdisk": disks,
@@ -33,7 +34,7 @@ var native = map[string]Parser{
 	"needrestart": adminFields("needrestart"), "nsd-control": adminFields("nsd-control"),
 	"postconf": records("postconf"), "php-fpm": adminFields("php-fpm"), "dpkg-l": records("dpkg-l"),
 	"net-localgroup": accounts("net-localgroup"), "net-user": accounts("net-user"),
-	"zpool-iostat": pools(false), "zpool-status": pools(true), "ics": adminFields("ics"), "mdadm": adminFields("mdadm"),
+	"zpool-iostat": pools(false), "zpool-status": pools(true), "ics": adminFields("ics"), "mdadm": parseRAID,
 	"dmidecode": dmi, "dir": windowsDir, "pci-ids": pciIDs, "netrc": netrc, "jwt": parseJWT, "datetime-iso": isoDate, "url": parseURL,
 	"pkg-index-apk": readBlocks("pkg-index-apk"), "pkg-index-deb": readBlocks("pkg-index-deb"), "git-diff": records("git-diff"), "hash": records("hash"),
 	"nfsiostat": table("nfsiostat"),
@@ -208,7 +209,9 @@ type Record struct{ Data any }
 func table(name string) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
 		rows := []any{}
-		err := Stream(ctx, name+"-s", bytes.NewReader(b), func(r Record) error { rows = append(rows, r.Data); return nil }, WithRaw(o.Raw))
+		// Buffered log readers collect every malformed row for ParseReader's
+		// partial result. Only mpstat needs to reject a shifted column here.
+		err := Stream(ctx, name+"-s", bytes.NewReader(b), func(r Record) error { rows = append(rows, r.Data); return nil }, WithRaw(o.Raw), WithLocation(o.Location), WithStrict(name == "mpstat" && o.Strict))
 		return rows, err
 	}
 }
@@ -221,13 +224,13 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 	case "ping-s", "nfsiostat-s", "rsync-s", "stat-s":
 		return monitor(ctx, name, r, options(opts).Raw, emit)
 	case "vmstat-s", "iostat-s", "mpstat-s", "pidstat-s":
-		return performance(ctx, name, r, options(opts).Raw, emit)
+		return performance(ctx, name, r, options(opts), emit)
 	case "ls-s":
-		return streamLS(ctx, r, options(opts).Raw, emit)
+		return streamLS(ctx, r, options(opts), emit)
 	case "traceroute-s":
 		return streamTrace(ctx, r, options(opts).Raw, emit)
 	case "git-log-s", "mbox-s":
-		return streamMessages(ctx, name, r, options(opts).Raw, emit)
+		return streamMessages(ctx, name, r, options(opts), emit)
 	case "syslog-s", "syslog-bsd-s", "clf-s", "cef-s":
 		return streamLog(ctx, strings.TrimSuffix(name, "-s"), r, options(opts), emit)
 	case "csv-s", "csv-ih-s", "tsv-s", "tsv-ih-s":

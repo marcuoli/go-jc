@@ -4,19 +4,23 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/mail"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Bound each multiline record independently so a corrupt archive cannot
 // turn the streaming path into an unbounded buffer.
-func streamMessages(ctx context.Context, name string, r io.Reader, raw bool, emit func(Record) error) error {
+func streamMessages(ctx context.Context, name string, r io.Reader, o Options, emit func(Record) error) error {
+	raw := o.Raw
 	prefix := "commit "
-	parse := commitRecord
+	parse := func(block string, raw bool) (any, error) { return commitRecord(block, o) }
 	if name == "mbox-s" {
 		prefix = "From "
 		parse = mailRecord
@@ -40,7 +44,7 @@ func streamMessages(ctx context.Context, name string, r io.Reader, raw bool, emi
 			return err
 		}
 		line := scanner.Text()
-		if strings.HasPrefix(line, prefix) {
+		if strings.HasPrefix(line, prefix) || name == "git-log-s" && gitOne.MatchString(line) {
 			if err := flush(); err != nil {
 				return err
 			}
@@ -62,34 +66,142 @@ func streamMessages(ctx context.Context, name string, r io.Reader, raw bool, emi
 	return flush()
 }
 
-func commitRecord(block string, raw bool) (any, error) {
-	head, message, _ := strings.Cut(block, "\n\n")
-	lines := strings.Split(head, "\n")
-	row := map[string]any{"commit": strings.TrimPrefix(lines[0], "commit "), "message": strings.TrimSpace(strings.ReplaceAll(message, "\n    ", "\n"))}
-	for _, line := range lines[1:] {
+var gitOne = regexp.MustCompile("^[a-f0-9]{7,64} ")
+var gitSummary = regexp.MustCompile("^(\\d+) files? changed")
+var gitChange = regexp.MustCompile("(\\d+) (insertion|deletion)")
+var gitStat = regexp.MustCompile("^ (.+) +\\| +(\\d+|Bin)(?: |$)")
+var gitNumbers = regexp.MustCompile("^([0-9-]+)\\t([0-9-]+)\\t(.+)$")
+var gitPath = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"")
+
+func commitRecord(block string, o Options) (any, error) {
+	lines := strings.Split(block, "\n")
+	row := object{}
+	stats := object{}
+	var message, files []string
+	var fileStats, notes []object
+	var note *strings.Builder
+	first := lines[0]
+	if strings.HasPrefix(first, "commit ") {
+		row["commit"] = strings.TrimPrefix(first, "commit ")
+	} else {
+		hash, msg, _ := strings.Cut(first, " ")
+		row["commit"] = hash
+		message = append(message, msg)
+	}
+	for i, line := range lines[1:] {
+		s := strings.TrimSpace(line)
+		if strings.HasPrefix(line, "diff --") {
+			row["patch"] = strings.TrimRight(strings.Join(lines[i+1:], "\n"), "\n")
+			break
+		}
+		if strings.HasPrefix(line, "Notes") && strings.HasSuffix(line, ":") {
+			note = &strings.Builder{}
+			ref := strings.Trim(strings.TrimPrefix(s, "Notes"), " ():")
+			notes = append(notes, object{"ref": nullable(ref), "text": note})
+			continue
+		}
+		if m := gitSummary.FindStringSubmatch(s); m != nil && !strings.Contains(s, "|") {
+			stats["files_changed"] = number(m[1], o.Raw)
+			stats["insertions"], stats["deletions"] = number("0", o.Raw), number("0", o.Raw)
+			for _, v := range gitChange.FindAllStringSubmatch(s, -1) {
+				stats[v[2]+"s"] = number(v[1], o.Raw)
+			}
+			continue
+		}
+		change := object{}
+		path := ""
+		if m := gitStat.FindStringSubmatch(line); m != nil {
+			if len(fileStats) > 0 && fileStats[0]["insertions"] != nil {
+				continue
+			}
+			path = strings.TrimRight(m[1], " ")
+			change["lines_changed"] = raidNumber(m[2], o.Raw)
+		} else if m := gitNumbers.FindStringSubmatch(line); m != nil {
+			path = m[3]
+			change["insertions"], change["deletions"] = raidNumber(m[1], o.Raw), raidNumber(m[2], o.Raw)
+		} else if strings.HasPrefix(line, " create mode ") || strings.HasPrefix(line, " delete mode ") {
+			path = s
+			change["lines_changed"] = nil
+		}
+		if path != "" {
+			path = gitPath.ReplaceAllStringFunc(path, func(v string) string {
+				if unquoted, e := strconv.Unquote(v); e == nil {
+					if !utf8.ValidString(unquoted) {
+						var safe strings.Builder
+						for len(unquoted) > 0 {
+							r, n := utf8.DecodeRuneInString(unquoted)
+							if r == utf8.RuneError && n == 1 {
+								fmt.Fprintf(&safe, "\\x%02x", unquoted[0])
+							} else {
+								safe.WriteRune(r)
+							}
+							unquoted = unquoted[n:]
+						}
+						return safe.String()
+					}
+					return unquoted
+				}
+				return v
+			})
+			change["name"] = path
+			files = append(files, path)
+			fileStats = append(fileStats, change)
+			continue
+		}
+		if strings.HasPrefix(line, "    ") {
+			if note != nil {
+				note.WriteString(line[4:])
+				note.WriteByte('\n')
+			} else {
+				message = append(message, line[4:])
+			}
+			continue
+		}
 		k, v, _ := strings.Cut(line, ":")
 		v = strings.TrimSpace(v)
 		switch k {
-		case "Author":
-			a, err := mail.ParseAddress(v)
-			if err != nil {
-				return nil, err
+		case "Author", "Commit":
+			key := "author"
+			if k == "Commit" {
+				key = "commit_by"
 			}
-			row["author"] = a.Name
-			row["author_email"] = a.Address
-		case "Date":
+			if ix := strings.LastIndex(v, "<"); ix >= 0 {
+				row[key] = nullable(strings.TrimSpace(v[:ix]))
+				row[key+"_email"] = nullable(strings.TrimSuffix(v[ix+1:], ">"))
+			} else {
+				row[key] = nullable(v)
+			}
+		case "Date", "AuthorDate":
 			row["date"] = v
-			if !raw {
-				ts, err := time.Parse("Mon Jan _2 15:04:05 2006 -0700", v)
-				if err != nil {
-					return nil, err
+			if !o.Raw {
+				row["epoch"], row["epoch_utc"] = nil, nil
+				if ts, e := time.Parse("Mon Jan _2 15:04:05 2006 -0700", v); e == nil {
+					row["epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, o.Location).Unix()
+					if _, offset := ts.Zone(); offset == 0 {
+						row["epoch_utc"] = ts.Unix()
+					}
 				}
-				row["epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, time.Local).Unix()
-				row["epoch_utc"] = ts.Unix()
 			}
+		case "CommitDate":
+			row["commit_by_date"] = v
 		case "Merge":
-			row["merge"] = strings.Fields(v)
+			row["merge"] = v
 		}
+	}
+	if len(fileStats) > 0 {
+		stats["files"], stats["file_stats"] = files, fileStats
+	}
+	if len(stats) > 0 {
+		row["stats"] = stats
+	}
+	if len(notes) > 0 {
+		for _, item := range notes {
+			item["text"] = strings.TrimRight(item["text"].(*strings.Builder).String(), "\n")
+		}
+		row["notes"] = notes
+	}
+	if msg := strings.TrimRight(strings.Join(message, "\n"), "\n"); msg != "" || gitOne.MatchString(first) {
+		row["message"] = msg
 	}
 	return row, nil
 }
