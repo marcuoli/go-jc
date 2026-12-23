@@ -3,6 +3,7 @@ package jc
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -16,6 +17,8 @@ var accessLine = regexp.MustCompile(`^(\S+) (\S+) (\S+) \[([^\]]+)\] "([^"]*)" (
 func logEntry(name, line string, raw bool) map[string]any {
 	invalid := map[string]any{"unparsable": line}
 	switch name {
+	case "cef":
+		return cef(line, raw)
 	case "syslog-bsd":
 		m := bsdLine.FindStringSubmatch(line)
 		if m == nil {
@@ -83,10 +86,10 @@ func logEntry(name, line string, raw bool) map[string]any {
 		return r
 	}
 }
-func streamLog(ctx context.Context, name string, r io.Reader, raw bool, emit func(Record) error) error {
+func streamLog(ctx context.Context, name string, r io.Reader, o Options, emit func(Record) error) error {
 	scanner := bufio.NewScanner(contextReader{ctx, r})
 	scanner.Buffer(nil, 16<<20)
-	for scanner.Scan() {
+	for lineNumber := 1; scanner.Scan(); lineNumber++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -94,7 +97,11 @@ func streamLog(ctx context.Context, name string, r io.Reader, raw bool, emit fun
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if err := emit(Record{Data: logEntry(name, line, raw)}); err != nil {
+		data := logEntry(name, line, o.Raw)
+		if _, invalid := data["unparsable"]; invalid && o.Strict {
+			return fmt.Errorf("unrecognized %s record on line %d", name, lineNumber)
+		}
+		if err := emit(Record{Data: data}); err != nil {
 			return err
 		}
 	}

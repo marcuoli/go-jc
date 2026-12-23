@@ -27,7 +27,13 @@ Data. Use WithRaw(true) for unconverted fields. Returned values can include json
 
 For long input, call `jc.Stream(ctx, "syslog-bsd-s", reader, consume)` with
 `consume func(jc.Record) error`. Returning an error stops delivery. Streaming currently
-covers CSV and TSV with or without headers, CLF and both syslog readers.
+covers CSV and TSV with or without headers, CLF, CEF, both syslog readers,
+traceroute, mailbox and Git log records. Use WithStrict(true) to reject
+unrecognized log records. The default buffered log readers report Partial
+and retain line diagnostics for those records.
+
+Use Result.Decode to project data into your own struct. The parsers/df
+package exposes typed filesystem records with pointers for optional numbers.
 
 ## CLI
 

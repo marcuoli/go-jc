@@ -13,6 +13,19 @@ import (
 )
 
 var native = map[string]Parser{
+	"git-log": table("git-log"), "mbox": table("mbox"), "cef": table("cef"), "kconfig": config("ini"), "systemctl-ls": systemTable("systemctl-ls"),
+	"traceroute": trace, "ntpq": systemTable("ntpq"), "upsc": upsc, "rpm-qi": readBlocks("rpm-qi"),
+	"systemctl-lj": systemTable("systemctl-lj"), "systemctl-luf": systemTable("systemctl-luf"),
+	"asciitable": systemTable("asciitable"), "asciitable-m": systemTable("asciitable-m"),
+	"jobs": records("jobs"), "typeset": records("typeset"), "brew-search": records("brew-search"),
+	"crontab": cron(false), "crontab-u": cron(true), "m3u": playlist,
+	"ip-route": records("ip-route"), "find": records("find"), "os-prober": records("os-prober"),
+	"apt-cache-show": readBlocks("apt-cache-show"), "pip-show": readBlocks("pip-show"),
+	"ssh-conf": sshConfig(false), "sshd-conf": sshConfig(true), "timestamp": timestamp,
+	"shadow": records("shadow"), "gshadow": records("gshadow"), "pgpass": records("pgpass"),
+	"known-hosts": records("known-hosts"), "authorized-keys": records("authorized-keys"),
+	"jar-manifest": readBlocks("jar-manifest"), "http-headers": readBlocks("http-headers"), "curl-head": readBlocks("curl-head"),
+	"git-ls-remote": records("git-ls-remote"), "history": records("history"), "pip-list": records("pip-list"),
 	"syslog": table("syslog"), "syslog-bsd": table("syslog-bsd"), "clf": table("clf"),
 	"xml": parseXML, "toml": parseTOML, "semver": parseVersion, "email-address": parseEmail, "path": parsePath, "path-list": parsePaths,
 	"fstab": config("fstab"), "mount": config("mount"), "resolve-conf": config("resolve-conf"), "hashsum": config("hashsum"),
@@ -151,11 +164,15 @@ func table(name string) Parser {
 	}
 }
 
-// Stream emits delimited records as they arrive. The caller retains ownership of the reader.
+// Stream emits records as they arrive. The caller retains ownership of the reader.
 func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) error, opts ...Option) error {
 	switch name {
-	case "syslog-s", "syslog-bsd-s", "clf-s":
-		return streamLog(ctx, strings.TrimSuffix(name, "-s"), r, options(opts).Raw, emit)
+	case "traceroute-s":
+		return streamTrace(ctx, r, options(opts).Raw, emit)
+	case "git-log-s", "mbox-s":
+		return streamMessages(ctx, name, r, options(opts).Raw, emit)
+	case "syslog-s", "syslog-bsd-s", "clf-s", "cef-s":
+		return streamLog(ctx, strings.TrimSuffix(name, "-s"), r, options(opts), emit)
 	case "csv-s", "csv-ih-s", "tsv-s", "tsv-ih-s":
 	default:
 		return fmt.Errorf("unsupported stream %q", name)

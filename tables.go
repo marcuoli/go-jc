@@ -1,0 +1,104 @@
+package jc
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+func decimal(s string, raw bool) any {
+	if !raw && strings.Contains(s, ".") {
+		if n, e := strconv.ParseFloat(s, 64); e == nil {
+			return n
+		}
+	}
+	return number(s, raw)
+}
+
+func systemTable(name string) Parser {
+	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		var keys []string
+		rows := []any{}
+		for i, line := range strings.Split(string(b), "\n") {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			line = strings.TrimSpace(line)
+			if line == "" || strings.Trim(line, "+-=| ") == "" {
+				continue
+			}
+			if name == "asciitable-m" && !strings.HasPrefix(line, "|") {
+				return nil, fmt.Errorf("expected a bordered table on line %d", i+1)
+			}
+			f := strings.Fields(line)
+			if strings.HasPrefix(line, "|") {
+				f = strings.Split(strings.Trim(line, "|"), "|")
+				for j := range f {
+					f[j] = strings.TrimSpace(f[j])
+				}
+			}
+			if keys == nil {
+				keys = f
+				if name == "systemctl-luf" && len(keys) > 1 && keys[0] == "UNIT" && keys[1] == "FILE" {
+					keys = append([]string{"unit_file"}, keys[2:]...)
+				}
+				if !o.Raw || strings.HasPrefix(name, "systemctl") || name == "ntpq" {
+					for j, k := range keys {
+						keys[j] = strings.ToLower(strings.ReplaceAll(k, " ", "_"))
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(name, "systemctl") && strings.HasSuffix(line, "listed.") {
+				break
+			}
+			row := map[string]any{}
+			if name == "ntpq" {
+				state := " "
+				if strings.ContainsAny(f[0][:1], "*+#ox-.") {
+					state = f[0][:1]
+					f[0] = f[0][1:]
+				}
+				if o.Raw {
+					row["s"] = state
+				} else {
+					row["state"] = state
+				}
+			}
+			if len(f) != len(keys) {
+				return nil, fmt.Errorf("unexpected %s column count on line %d", name, i+1)
+			}
+			for j, k := range keys {
+				switch {
+				case name == "ntpq" && j >= 2:
+					row[k] = decimal(f[j], o.Raw)
+				case k == "job" && name == "systemctl-lj":
+					row[k] = number(f[j], o.Raw)
+				default:
+					row[k] = f[j]
+				}
+			}
+			rows = append(rows, row)
+		}
+		return rows, nil
+	}
+}
+
+func upsc(ctx context.Context, b []byte, o Options) (any, error) {
+	values := map[string]any{}
+	for i, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		key, v, ok := strings.Cut(line, ":")
+		if !ok {
+			return nil, fmt.Errorf("invalid UPS attribute at line %d", i+1)
+		}
+		values[strings.ReplaceAll(key, ".", "_")] = decimal(strings.TrimSpace(v), o.Raw)
+	}
+	return values, nil
+}

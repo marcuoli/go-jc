@@ -86,6 +86,23 @@ func TestReference(t *testing.T) {
 		t.Skip("set JC_REFERENCE_PYTHON for differential testing")
 	}
 	samples := map[string]string{
+		"mbox":    "From sender@example.org Sat Jan  1 00:00:00 2022\nFrom: sender@example.org\nTo: user@example.org\nSubject: Example\n\nHello\n",
+		"git-log": "commit 0123456789abcdef0123456789abcdef01234567\nAuthor: User <user@example.org>\nDate:   Tue Jan 2 12:00:00 2024 +0000\n\n    Example\n",
+		"cef":     "CEF:0|Example|Product|1.0|123|Example event|5|src=192.0.2.1 dst=192.0.2.2\n", "kconfig": "[General]\nFoo=true\nBar=1\n",
+		"systemctl-ls": "LISTEN UNIT ACTIVATES\n/run/example.sock example.socket example.service\n\n1 sockets listed.\n",
+		"jobs":         "[1]+  Running                 sleep 100 &\n", "typeset": "declare -x EXAMPLE=\"test\"\n", "brew-search": "==> Formulae\nalpha\nbeta\n",
+		"upsc": "battery.charge: 100\nups.status: OL\n", "rpm-qi": "Name        : test\nVersion     : 1.0\nRelease     : 1.el9\nArchitecture: x86_64\n",
+		"systemctl-lj": "JOB UNIT TYPE STATE\n123 a.service start running\n\n1 jobs listed.\n", "systemctl-luf": "UNIT FILE STATE PRESET\na.service enabled enabled\n\n1 unit files listed.\n",
+		"asciitable": "NAME   VALUE\nfoo    123\nbar    no\n", "asciitable-m": "+------+-------+\n| Name | Value |\n+------+-------+\n| foo  | 1     |\n+------+-------+\n",
+		"ntpq":       "     remote           refid      st t when poll reach   delay   offset  jitter\n==============================================================================\n*192.0.2.5       .GPS.            1 u   12   64  377    0.123    0.004   0.100\n",
+		"traceroute": "traceroute to example.test (192.0.2.1), 30 hops max, 60 byte packets\n 1  router (192.0.2.2)  1.123 ms  1.234 ms  1.345 ms\n",
+		"ip-route":   "default via 192.0.2.1 dev eth0 proto dhcp metric 100\n192.0.2.0/24 dev eth0 proto kernel scope link src 192.0.2.10\n",
+		"crontab":    "0 2 * * * /bin/true\n", "crontab-u": "MAILTO=admin\n@daily root /bin/true\n0 0 * * * root date\n",
+		"pip-show": "Name: test\nVersion: 1.0\nRequires: a, b\n", "apt-cache-show": "Package: example\nVersion: 1.0\nArchitecture: amd64\n",
+		"find": "./dir\n./dir/a.txt\n", "m3u": "#EXTM3U\n#EXTINF:10,Song\ntrack.mp3\n", "os-prober": "/dev/sda1:Ubuntu 22.04:Ubuntu:linux\n",
+		"ssh-conf": "Host db db2\n User oracle\n IdentityFile /test\n", "sshd-conf": "ListenAddress 0.0.0.0\nPort 22\nPort 2222\nAllowUsers user1 user2\n", "timestamp": "1704067200",
+		"shadow": "test:!:19000:0:99999:7:::\n", "gshadow": "group:!::a,b\n", "known-hosts": "example.test ssh-ed25519 AAAA comment\n", "authorized-keys": "ssh-ed25519 AAAA person\n", "pgpass": "host:5432:db:owner:sample\n",
+		"http-headers": "Content-Type: text/plain\nContent-Length: 12\n", "curl-head": "HTTP/1.1 200 OK\nContent-Type: text/plain\n\n", "history": "  45  echo test\n", "git-ls-remote": "0123456789abcdef0123456789abcdef01234567\trefs/heads/main\n", "pip-list": "Package Version\n------- -------\nexample 1.0\n", "jar-manifest": "Manifest-Version: 1.0\nMain-Class: Example\n",
 		"syslog":     "<34>1 2003-10-11T22:14:15.003Z mymachine su 123 ID47 - hello\n",
 		"syslog-bsd": "<34>Oct 11 22:14:15 host sshd: message\nbad line\n",
 		"clf":        "127.0.0.1 - test [10/Oct/2000:13:55:36 -0700] \"GET / HTTP/1.0\" 200 42\n",
@@ -99,10 +116,21 @@ func TestReference(t *testing.T) {
 		"csv": "A,B\n1,2\n", "csv-ih": "a,b\n1,2\n", "tsv": "x\ty\n1\t2\n", "tsv-ih": "a\tb\n",
 		"free": "               total        used        free      shared  buff/cache   available\nMem:            1000         600         100          10         300         390\nSwap:            100           0         100\n",
 	}
+	for _, name := range []string{"csv", "csv-ih", "tsv", "tsv-ih", "syslog", "syslog-bsd", "clf", "cef", "git-log", "mbox", "traceroute"} {
+		samples[name+"-s"] = samples[name]
+	}
+	// The reference stream reader requires two lines to detect line endings.
+	samples["tsv-ih-s"] += "c\td\n"
+	t.Logf("Comparing %d captures in two modes", len(samples))
 	const script = `import sys,jc,json,importlib.metadata
 assert importlib.metadata.version('jc')=='1.27.0'
 samples=json.load(sys.stdin)
-print(json.dumps({k:[jc.parse(k.replace('-','_'),v,raw=r,quiet=True) for r in (False,True)] for k,v in samples.items()}))`
+def parse(name,text,raw):
+    parser=name.replace('-','_')
+    if name.endswith('-s'):
+        return list(jc.parse(parser,text.splitlines(True),raw=raw,quiet=True))
+    return jc.parse(parser,text,raw=raw,quiet=True)
+print(json.dumps({k:[parse(k,v,r) for r in (False,True)] for k,v in samples.items()}))`
 	input, _ := json.Marshal(samples)
 	cmd := exec.CommandContext(t.Context(), python, "-B", "-c", script)
 	cmd.Stdin = bytes.NewReader(input)
@@ -116,8 +144,19 @@ print(json.dumps({k:[jc.parse(k.replace('-','_'),v,raw=r,quiet=True) for r in (F
 		t.Fatal(err)
 	}
 	for name, s := range samples {
+		if len(expected[name]) != 2 {
+			t.Fatalf("missing reference data for %s", name)
+		}
 		for mode, want := range expected[name] {
-			r, err := jc.Parse(name, []byte(s), jc.WithRaw(mode == 1))
+			var r jc.Result
+			var err error
+			if strings.HasSuffix(name, "-s") {
+				rows := []any{}
+				err = jc.Stream(t.Context(), name, strings.NewReader(s), func(record jc.Record) error { rows = append(rows, record.Data); return nil }, jc.WithRaw(mode == 1))
+				r.Data = rows
+			} else {
+				r, err = jc.Parse(name, []byte(s), jc.WithRaw(mode == 1))
+			}
 			got, e := json.Marshal(r.Data)
 			if err != nil || e != nil || !reflect.DeepEqual(decode(t, got), decode(t, want)) {
 				t.Errorf("%s mode %d got %s (%v), want %s", name, mode, got, err, want)

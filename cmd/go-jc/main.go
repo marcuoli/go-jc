@@ -53,6 +53,8 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 		case "--auto":
 			parser = ""
+		case "--strict":
+			opts = append(opts, jc.WithStrict(true))
 		case "--platform", "--variant":
 			i++
 			if i == len(args) {

@@ -22,6 +22,7 @@ type State string
 
 const (
 	Success     State = "success"
+	Partial     State = "partial"
 	Empty       State = "empty"
 	Unsupported State = "unsupported"
 	Invalid     State = "invalid"
@@ -30,18 +31,39 @@ const (
 )
 
 type Result struct {
-	Parser  string
-	Variant string
-	State   State
-	Data    any
+	Diagnostics []Diagnostic
+	Parser      string
+	Variant     string
+	State       State
+	Data        any
 }
+type Diagnostic struct {
+	Code    string
+	Message string
+	Line    int
+}
+
+// Decode projects the JSON representation into a caller-owned Go value.
+func (r Result) Decode(dst any) error {
+	b, err := json.Marshal(r.Data)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return dec.Decode(dst)
+}
+
 type Options struct {
+	Strict   bool
 	Raw      bool
 	Platform string
 	Variant  string
 	MaxBytes int64
 }
 type Option func(*Options)
+
+func WithStrict(enabled bool) Option { return func(o *Options) { o.Strict = enabled } }
 
 func WithRaw(raw bool) Option        { return func(o *Options) { o.Raw = raw } }
 func WithPlatform(os string) Option  { return func(o *Options) { o.Platform = os } }
@@ -94,8 +116,9 @@ func Parsers() ([]string, error) {
 		return nil, err
 	}
 	names := slices.Clone(reg.Commands())
+	names = append(names, "git-log-s", "mbox-s", "cef-s")
 	names = append(names, "csv-s", "csv-ih-s", "tsv-s", "tsv-ih-s")
-	names = append(names, "syslog-s", "syslog-bsd-s", "clf-s")
+	names = append(names, "syslog-s", "syslog-bsd-s", "clf-s", "traceroute-s")
 	for n := range native {
 		names = append(names, n)
 	}
@@ -167,7 +190,9 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 		def := choice.Entry.Def
 		res.Parser, res.Variant, _ = strings.Cut(def.ID(), "/")
 		if name == "" && native[res.Parser] != nil {
-			return defaults.ParseReader(ctx, res.Parser, bytes.NewReader(input), opts...)
+			detected, err := defaults.ParseReader(ctx, res.Parser, bytes.NewReader(input), opts...)
+			detected.Variant = res.Variant
+			return detected, err
 		}
 		v, e := engine.Parse(def, input, engine.Options{Raw: o.Raw, MaxInputSize: o.MaxBytes})
 		if e != nil {
@@ -200,6 +225,29 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 	case []any:
 		if len(v) == 0 {
 			res.State = Empty
+		}
+		if res.Parser == "syslog" || res.Parser == "syslog-bsd" || res.Parser == "clf" || res.Parser == "cef" {
+			line := 0
+			for _, item := range v {
+				for len(input) > 0 {
+					var text []byte
+					text, input, _ = bytes.Cut(input, []byte{'\n'})
+					line++
+					if len(bytes.TrimSpace(text)) > 0 {
+						break
+					}
+				}
+				row, _ := item.(map[string]any)
+				if _, ok := row["unparsable"]; ok {
+					res.Diagnostics = append(res.Diagnostics, Diagnostic{Code: "unparsable", Message: "unrecognized log record", Line: line})
+				}
+			}
+			if len(res.Diagnostics) > 0 {
+				res.State = Partial
+				if o.Strict {
+					return res, fmt.Errorf("%d unrecognized log records", len(res.Diagnostics))
+				}
+			}
 		}
 	case map[string]any:
 		if len(v) == 0 {

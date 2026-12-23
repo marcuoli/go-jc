@@ -1,0 +1,282 @@
+package jc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+func readBlocks(name string) Parser {
+	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		rows := []any{}
+		text := strings.ReplaceAll(string(b), "\r\n", "\n")
+		for _, block := range strings.Split(text, "\n\n") {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(block) == "" {
+				continue
+			}
+			row := map[string]any{}
+			if name == "jar-manifest" {
+				block = strings.ReplaceAll(block, "\n ", "")
+			}
+			for _, line := range strings.Split(strings.TrimSpace(block), "\n") {
+				if strings.HasPrefix(line, "HTTP/") {
+					f := strings.SplitN(line, " ", 3)
+					if len(f) < 2 {
+						return nil, errors.New("missing HTTP status")
+					}
+					row["_type"] = "response"
+					row["_response_version"] = f[0]
+					row["_response_status"] = number(f[1], false)
+					if len(f) == 3 {
+						row["_response_reason"] = f[2]
+					}
+					continue
+				}
+				k, v, ok := strings.Cut(line, ":")
+				if !ok {
+					return nil, errors.New("expected header name and value")
+				}
+				v = strings.TrimSpace(v)
+				if name == "jar-manifest" {
+					row[strings.ReplaceAll(k, "-", "_")] = v
+					continue
+				}
+				k = strings.ToLower(strings.TrimSpace(k))
+				row[k] = v
+				if k == "content-length" {
+					row[k] = number(v, o.Raw)
+				}
+			}
+			rows = append(rows, row)
+		}
+		return rows, nil
+	}
+}
+
+func colonFields(line string) []string {
+	var fields []string
+	var value strings.Builder
+	escaped := false
+	for _, ch := range line {
+		switch {
+		case escaped:
+			value.WriteRune(ch)
+			escaped = false
+		case ch == '\\':
+			escaped = true
+		case ch == ':':
+			fields = append(fields, value.String())
+			value.Reset()
+		default:
+			value.WriteRune(ch)
+		}
+	}
+	return append(fields, value.String())
+}
+
+func records(name string) Parser {
+	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		rows := []any{}
+		obj := map[string]any{}
+		brewType := "formula"
+		for i, line := range strings.Split(string(b), "\n") {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			bad := fmt.Errorf("invalid %s row %d", name, i+1)
+			f := strings.Fields(line)
+			row := map[string]any{}
+			switch name {
+			case "brew-search":
+				if strings.HasPrefix(line, "==>") {
+					if strings.Contains(line, "Casks") {
+						brewType = "cask"
+					} else {
+						brewType = "formula"
+					}
+					continue
+				}
+				row["name"] = line
+				row["type"] = brewType
+			case "jobs":
+				if len(f) < 3 {
+					return nil, bad
+				}
+				row["job_number"] = number(strings.Trim(f[0], "[]+-"), o.Raw)
+				row["history"] = nil
+				if strings.HasSuffix(f[0], "+") {
+					row["history"] = "current"
+				} else if strings.HasSuffix(f[0], "-") {
+					row["history"] = "previous"
+				}
+				row["status"] = f[1]
+				row["command"] = strings.Join(f[2:], " ")
+			case "typeset":
+				if len(f) < 3 {
+					return nil, bad
+				}
+				key, value, ok := strings.Cut(strings.Join(f[2:], " "), "=")
+				if !ok {
+					return nil, bad
+				}
+				row["name"] = key
+				row["value"] = strings.Trim(value, "\"")
+				row["type"] = "variable"
+				for key, flag := range map[string]string{"readonly": "r", "integer": "i", "lowercase": "l", "uppercase": "u", "exported": "x"} {
+					row[key] = strings.Contains(f[1], flag)
+				}
+			case "find":
+				if o.Raw {
+					rows = append(rows, line)
+					continue
+				}
+				j := strings.LastIndexByte(line, '/')
+				if j > 0 {
+					row["path"] = line[:j]
+				} else {
+					row["path"] = nil
+				}
+				row["node"] = line[j+1:]
+			case "os-prober":
+				parts := strings.SplitN(line, ":", 4)
+				if len(parts) != 4 {
+					return nil, bad
+				}
+				for j, key := range []string{"partition", "name", "short_name", "type"} {
+					row[key] = parts[j]
+				}
+				return row, nil
+			case "ip-route":
+				row["ip"] = f[0]
+				for j := 1; j < len(f); j++ {
+					key := f[j]
+					switch key {
+					case "linkdown", "onlink":
+						row[key] = true
+					default:
+						j++
+						if j >= len(f) {
+							return nil, bad
+						}
+						row[key] = number(f[j], o.Raw)
+					}
+				}
+			case "pip-list":
+				if f[0] == "Package" || strings.HasPrefix(f[0], "---") {
+					continue
+				}
+				if len(f) < 2 {
+					return nil, bad
+				}
+				row["package"] = f[0]
+				row["version"] = f[1]
+			case "git-ls-remote":
+				if len(f) != 2 {
+					return nil, bad
+				}
+				if !o.Raw {
+					obj[f[1]] = f[0]
+					continue
+				}
+				row["commit"] = f[0]
+				row["reference"] = f[1]
+			case "history":
+				if len(f) < 2 {
+					return nil, bad
+				}
+				cmd := strings.TrimSpace(line[len(f[0]):])
+				if o.Raw {
+					obj[f[0]] = cmd
+					continue
+				}
+				row["line"] = number(f[0], false)
+				row["command"] = cmd
+			case "pgpass":
+				fields := colonFields(line)
+				if len(fields) != 5 {
+					return nil, bad
+				}
+				for j, k := range []string{"hostname", "port", "database", "username", "password"} {
+					row[k] = fields[j]
+				}
+			case "gshadow":
+				fields := strings.Split(line, ":")
+				if len(fields) != 4 {
+					return nil, bad
+				}
+				row["group_name"] = fields[0]
+				row["password"] = fields[1]
+				for j, key := range []string{"administrators", "members"} {
+					members := strings.Split(fields[j+2], ",")
+					if !o.Raw && fields[j+2] == "" {
+						members = []string{}
+					}
+					row[key] = members
+				}
+			case "shadow":
+				fields := strings.Split(line, ":")
+				if len(fields) != 9 {
+					return nil, bad
+				}
+				row["username"] = fields[0]
+				row["password"] = fields[1]
+				for j, key := range []string{"last_changed", "minimum", "maximum", "warn", "inactive", "expire"} {
+					value := fields[j+2]
+					row[key] = number(value, o.Raw)
+					if !o.Raw && value == "" {
+						row[key] = nil
+					}
+				}
+			case "known-hosts", "authorized-keys":
+				if name == "known-hosts" {
+					row["marker"] = nil
+					row["matched_host"] = nil
+					if strings.HasPrefix(f[0], "@") {
+						row["marker"] = f[0]
+						f = f[1:]
+					}
+					if len(f) < 3 {
+						return nil, bad
+					}
+					row["hosts"] = f[0]
+					if !o.Raw {
+						row["hosts"] = strings.Split(f[0], ",")
+						row["hashed"] = strings.HasPrefix(f[0], "|")
+					}
+					f = f[1:]
+				} else {
+					row["options"] = nil
+					if !o.Raw {
+						row["options"] = []string{}
+					}
+					if !strings.HasPrefix(f[0], "ssh-") && !strings.HasPrefix(f[0], "ecdsa-") && !strings.HasPrefix(f[0], "sk-") {
+						row["options"] = f[0]
+						if !o.Raw {
+							row["options"] = strings.Split(f[0], ",")
+						}
+						f = f[1:]
+					}
+				}
+				if len(f) < 2 {
+					return nil, bad
+				}
+				row["type"] = f[0]
+				row["key"] = f[1]
+				row["comment"] = nullable(strings.Join(f[2:], " "))
+			}
+			rows = append(rows, row)
+		}
+		if name == "git-ls-remote" && !o.Raw || name == "history" && o.Raw {
+			return obj, nil
+		}
+		return rows, nil
+	}
+}
