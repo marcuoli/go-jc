@@ -3,6 +3,8 @@ package jc
 import (
 	"context"
 	"errors"
+	"net"
+	"strconv"
 	"strings"
 )
 
@@ -17,68 +19,218 @@ func fieldsWithDefaults(nulls, lists string) object {
 	return r
 }
 
+func interfaceFlags(s string, raw bool) any {
+	if s == "" {
+		return nil
+	}
+	if raw {
+		return s
+	}
+	return strings.Split(s, ",")
+}
+
+func ifMask(s string, raw bool) any {
+	if raw {
+		return nullable(s)
+	}
+	if strings.HasPrefix(s, "0x") {
+		n, e := strconv.ParseUint(s[2:], 16, 32)
+		if e == nil {
+			return net.IPv4(byte(n>>24), byte(n>>16), byte(n>>8), byte(n)).String()
+		}
+	}
+	if bits, e := strconv.Atoi(s); e == nil && bits >= 0 && bits <= 32 {
+		return net.IP(net.CIDRMask(bits, 32)).String()
+	}
+	return nullable(s)
+}
+
+func interfaceAddress(row object, fields []string, bsd, raw bool) {
+	v6 := fields[0] == "inet6"
+	s := strings.TrimPrefix(fields[1], "addr:")
+	if s == "" && len(fields) > 2 {
+		s = fields[2]
+	}
+	ip, mask, _ := strings.Cut(s, "/")
+	ip, zone, _ := strings.Cut(ip, "%")
+	addr := object{"address": ip}
+	family := "ipv4"
+	if v6 {
+		family = "ipv6"
+	}
+	for i, f := range fields {
+		key, val, has := strings.Cut(f, ":")
+		if !has && i+1 < len(fields) {
+			val = fields[i+1]
+		}
+		switch key {
+		case "netmask", "Mask", "prefixlen":
+			mask = val
+		case "broadcast", "Bcast":
+			addr["broadcast"] = val
+		case "scopeid", "Scope":
+			scope, kind, _ := strings.Cut(val, "<")
+			addr["scope"] = scope
+			if kind != "" {
+				addr["type"] = strings.TrimSuffix(kind, ">")
+			}
+		}
+	}
+	if v6 {
+		if bsd {
+			addr["scope_id"] = nullable(zone)
+			if _, ok := addr["scope"]; !ok {
+				addr["scope"] = nil
+			}
+			row["ipv6_scope_id"] = addr["scope_id"]
+		}
+		if mask != "" {
+			addr["mask"] = number(mask, raw)
+		}
+		row["ipv6_scope"], row["ipv6_type"] = addr["scope"], addr["type"]
+	} else {
+		addr["mask"] = ifMask(mask, raw)
+		if _, ok := addr["broadcast"]; !ok {
+			addr["broadcast"] = nil
+		}
+		row["ipv4_bcast"] = addr["broadcast"]
+	}
+	list, _ := row[family].([]any)
+	row[family] = append(list, addr)
+	row[family+"_addr"], row[family+"_mask"] = ip, addr["mask"]
+}
+
 func unixInterfaces(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
 	var row object
+	bsd, legacy := false, false
 	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		f := strings.Fields(line)
+		s := strings.TrimSpace(line)
+		f := strings.Fields(s)
 		if len(f) == 0 {
 			continue
 		}
-		switch {
-		case len(f) > 1 && strings.HasPrefix(f[1], "flags="):
-			row = fieldsWithDefaults("type mac_addr ipv4_addr ipv4_mask ipv4_bcast ipv6_addr ipv6_mask ipv6_scope ipv6_type metric rx_packets rx_errors rx_dropped rx_overruns rx_frame tx_packets tx_errors tx_dropped tx_overruns tx_carrier tx_collisions rx_bytes tx_bytes", "")
+		if len(f) > 1 && (strings.HasPrefix(f[1], "flags=") || f[1] == "Link") {
+			row = fieldsWithDefaults("flags state mtu type mac_addr ipv4_addr ipv4_mask ipv4_bcast ipv6_addr ipv6_mask ipv6_scope ipv6_type metric rx_packets rx_errors rx_dropped rx_overruns rx_frame tx_packets tx_errors tx_dropped tx_overruns tx_carrier tx_collisions rx_bytes tx_bytes", "")
 			row["name"] = strings.TrimSuffix(f[0], ":")
+			rows = append(rows, row)
+			legacy = f[1] == "Link"
+			bsd = !legacy && !strings.Contains(s, ">  mtu")
+			if legacy {
+				_, rest, _ := strings.Cut(s, "encap:")
+				kind, mac, _ := strings.Cut(rest, "HWaddr")
+				row["type"], row["mac_addr"] = nullable(strings.TrimSpace(kind)), nullable(strings.TrimSpace(mac))
+				continue
+			}
 			flags, state, _ := strings.Cut(strings.TrimPrefix(f[1], "flags="), "<")
 			row["flags"] = number(flags, o.Raw)
-			state = strings.TrimSuffix(state, ">")
-			row["state"] = state
-			if !o.Raw {
-				row["state"] = strings.Split(state, ",")
-			}
-			for i, v := range f {
-				if v == "mtu" && i+1 < len(f) {
-					row["mtu"] = number(f[i+1], o.Raw)
+			if bsd && !o.Raw {
+				if n, e := strconv.ParseUint(flags, 16, 64); e == nil {
+					row["flags"] = n
 				}
 			}
-			rows = append(rows, row)
-		case row == nil:
+			row["state"] = interfaceFlags(strings.TrimSuffix(state, ">"), o.Raw)
+			for i, k := range f {
+				if (k == "metric" || k == "mtu") && i+1 < len(f) {
+					row[k] = number(f[i+1], o.Raw)
+				}
+			}
+			continue
+		}
+		if row == nil {
 			return nil, errors.New("unsupported ifconfig layout")
-		case f[0] == "inet" && len(f) >= 2:
-			addr := object{"address": f[1]}
-			for i := 2; i+1 < len(f); i += 2 {
-				switch f[i] {
-				case "netmask":
-					addr["mask"] = f[i+1]
-				case "broadcast":
-					addr["broadcast"] = f[i+1]
+		}
+		if f[0] == "hwaddr" && len(f) > 1 {
+			row["hw_address"] = f[1]
+			_, tail, found := strings.Cut(s, "media: ")
+			if !found {
+				row["media"], row["media_flags"] = nil, nil
+				continue
+			}
+			s = "media: " + tail
+			f = strings.Fields(s)
+		}
+		switch {
+		case (f[0] == "inet" || f[0] == "inet6") && len(f) > 1:
+			interfaceAddress(row, f, bsd, o.Raw)
+		case f[0] == "ether" || f[0] == "lladdr" || f[0] == "loop" || f[0] == "unspec":
+			if (f[0] == "ether" || f[0] == "lladdr") && len(f) > 1 {
+				row["mac_addr"] = f[1]
+			}
+			if _, typ, ok := strings.Cut(s, "("); ok {
+				row["type"] = strings.TrimSuffix(typ, ")")
+			}
+		case strings.Contains(s, "MTU:"):
+			state, _, _ := strings.Cut(s, " MTU:")
+			row["state"] = interfaceFlags(strings.TrimSpace(state)+" ", o.Raw)
+			for _, v := range f {
+				if k, val, ok := strings.Cut(v, ":"); ok {
+					row[strings.ToLower(k)] = number(val, o.Raw)
 				}
 			}
-			list, _ := row["ipv4"].([]any)
-			if len(list) == 0 {
-				row["ipv4_addr"] = f[1]
-				row["ipv4_mask"] = addr["mask"]
-				row["ipv4_bcast"] = addr["broadcast"]
-			}
-			row["ipv4"] = append(list, addr)
-		case f[0] == "inet6" && len(f) >= 2:
-			row["ipv6_addr"] = f[1]
-			if len(f) > 3 {
-				row["ipv6_mask"] = number(f[3], o.Raw)
-			}
-		case f[0] == "ether" && len(f) > 1:
-			row["mac_addr"] = f[1]
-			row["type"] = strings.Trim(f[len(f)-1], "()")
+		case strings.HasPrefix(s, "collisions:"):
+			row["tx_collisions"] = number(strings.TrimPrefix(f[0], "collisions:"), o.Raw)
 		case f[0] == "RX" || f[0] == "TX":
-			for i := 1; i+1 < len(f); i += 2 {
-				if strings.HasPrefix(f[i], "(") {
-					break
+			dir := ""
+			for i := 0; i < len(f); i++ {
+				if f[i] == "RX" || f[i] == "TX" {
+					dir = strings.ToLower(f[i])
+					continue
 				}
-				row[strings.ToLower(f[0])+"_"+f[i]] = number(f[i+1], o.Raw)
+				k, v, has := strings.Cut(f[i], ":")
+				switch k {
+				case "packets", "bytes", "errors", "dropped", "overruns", "frame", "carrier", "collisions":
+				default:
+					continue
+				}
+				if !has && i+1 < len(f) {
+					i++
+					v = f[i]
+				}
+				row[dir+"_"+k] = number(v, o.Raw)
 			}
+		case strings.HasPrefix(s, "options=") || strings.HasPrefix(s, "nd6 options="):
+			_, opt, _ := strings.Cut(s, "=")
+			code, flags, _ := strings.Cut(opt, "<")
+			key := "options_flags"
+			if f[0] == "nd6" {
+				key = "nd6_flags"
+				row["nd6_options"] = code
+				if !o.Raw {
+					if n, e := strconv.ParseUint(code, 16, 64); e == nil {
+						row["nd6_options"] = n
+					}
+				}
+			} else {
+				row["options"] = code
+			}
+			row[key] = interfaceFlags(strings.TrimSuffix(flags, ">"), o.Raw)
+		case f[0] == "media:":
+			media, flags, ok := strings.Cut(strings.TrimPrefix(s, "media: "), "<")
+			if media == "" {
+				continue
+			}
+			row["media"] = strings.TrimSuffix(media, " ")
+			if ok {
+				row["media_flags"] = interfaceFlags(strings.TrimRight(flags, ">)"), o.Raw)
+			}
+		case f[0] == "status:" || f[0] == "plugged:":
+			key, val, _ := strings.Cut(s, ": ")
+			row[key] = val
+		case f[0] == "vendor:":
+			row["vendor"], s, _ = strings.Cut(strings.TrimPrefix(s, "vendor: "), " PN: ")
+			row["vendor_pn"], s, _ = strings.Cut(s, " SN: ")
+			row["vendor_sn"], row["vendor_date"], _ = strings.Cut(s, " DATE: ")
+		case strings.HasPrefix(s, "module temperature: "):
+			row["module_temperature"], row["module_voltage"], _ = strings.Cut(strings.Replace(strings.TrimPrefix(s, "module temperature: "), " Voltage: ", " voltage: ", 1), " voltage: ")
+		case f[0] == "lane" && len(f) >= 11:
+			lanes, _ := row["lanes"].([]any)
+			row["lanes"] = append(lanes, object{"lane": number(strings.TrimSuffix(f[1], ":"), o.Raw), "rx_power_mw": rate(f[4], o.Raw), "rx_power_dbm": rate(strings.TrimPrefix(f[6], "("), o.Raw), "tx_bias_ma": rate(f[10], o.Raw)})
+		case f[0] == "RX:":
+			row["rx_power"], row["tx_pwer"], _ = strings.Cut(strings.TrimPrefix(s, "RX: "), " TX: ")
 		}
 	}
 	return rows, nil

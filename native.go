@@ -16,7 +16,9 @@ import (
 
 var native = map[string]Parser{
 	"ifconfig": unixInterfaces, "ipconfig": windowsInterfaces, "upower": power,
-	"ls": capture("ls"), "stat": capture("stat"), "ping": capture("ping"), "rsync": capture("rsync"), "top": capture("top"),
+	"netstat": parseNetstat,
+	"ss":      parseSS,
+	"ls":      capture("ls"), "stat": capture("stat"), "ping": capture("ping"), "rsync": capture("rsync"), "top": capture("top"),
 	"date": clockData("date"), "timedatectl": clockData("timedatectl"), "uptime": clockData("uptime"), "ver": versionText, "sfdisk": disks,
 	"cksum": simpleOutput("cksum"), "gpg": simpleOutput("gpg"), "last": simpleOutput("last"), "udevadm": simpleOutput("udevadm"),
 	"lspci": simpleOutput("lspci"), "hciconfig": simpleOutput("hciconfig"), "bluetoothctl": simpleOutput("bluetoothctl"),
@@ -51,7 +53,8 @@ var native = map[string]Parser{
 	"git-ls-remote": records("git-ls-remote"), "history": records("history"), "pip-list": records("pip-list"),
 	"syslog": table("syslog"), "syslog-bsd": table("syslog-bsd"), "clf": table("clf"),
 	"xml": parseXML, "toml": parseTOML, "semver": parseVersion, "email-address": parseEmail, "path": parsePath, "path-list": parsePaths,
-	"fstab": config("fstab"), "mount": config("mount"), "resolve-conf": config("resolve-conf"), "hashsum": config("hashsum"),
+	"arp": parseARP, "route": parseRoute, "blkid": parseBlkid,
+	"fstab": config("fstab"), "mount": parseMount, "resolve-conf": config("resolve-conf"), "hashsum": config("hashsum"),
 	"ini": config("ini"), "ini-dup": config("ini-dup"), "kv-dup": config("kv-dup"), "lsb-release": config("lsb-release"),
 	"tnsnames": parseTNS,
 	"free":     parseFree, "yaml": parseYAML,

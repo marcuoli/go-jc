@@ -14,9 +14,12 @@ import (
 	"time"
 )
 
-var pingStart = regexp.MustCompile("^PING .*?\\(([^)]+)\\) ([0-9]+)")
-var pingReply = regexp.MustCompile("^([0-9]+) bytes from (?:[^ ]+ )?\\(?([^ )]+)\\)?: icmp_seq=([0-9]+) ttl=([0-9]+) time[=<]([0-9.]+) ms")
-var pingStats = regexp.MustCompile("^([0-9]+) packets transmitted, ([0-9]+) received, ([0-9.]+)% packet loss, time ([0-9]+)ms")
+var pingStart = regexp.MustCompile(`^PING\s+([^(]*)\((?:[^(]*\()?([^) ]+)\)+(:?)(?: from \S+ .*?:)?\s+(\d+)`)
+var pingReply = regexp.MustCompile(`^(\d+) bytes from (?:.* \()?([^ )]+)\)?[:,] (?:icmp_)?(?:seq|req)=(\d+) (?:ttl|hlim)=(\d+) time[=<]([0-9.]+) ms`)
+var pingStats = regexp.MustCompile(`^(\d+) packets transmitted, (\d+) (?:packets )?received, (.*?)([0-9.]+)% packet loss(?:, time (\d+)ms)?`)
+var ping6Start = regexp.MustCompile(`^PING6\((\d+)=.*?\) (\S+) --> (\S+)`)
+var pingError = regexp.MustCompile(`^From (?:\S+ )?\(?([^ )]+)\)? icmp_seq=(\d+) (.+)`)
+var pingDetail = regexp.MustCompile(`^(\d+) bytes from (?:\S+ )?\(?([^ )]+)\)?: (.+)`)
 var transfer = regexp.MustCompile("^sent ([0-9,]+) bytes +received ([0-9,]+) bytes +([0-9.,]+) bytes/sec$")
 var totals = regexp.MustCompile("^total size is ([0-9,]+) +speedup is ([0-9.]+)")
 var fileSize = regexp.MustCompile("^Size: +([0-9]+) +Blocks: +([0-9]+) +IO Block: +([0-9]+) +(.+)$")
@@ -43,7 +46,10 @@ func monitor(ctx context.Context, name string, r io.Reader, raw bool, emit func(
 	scanner.Buffer(nil, 4<<20)
 	var current map[string]any
 	var dest, section string
-	var size any
+	var size, pattern any
+	var bsd bool
+	var sequences [65536]bool
+	var detail object
 	flush := func() error {
 		if current == nil {
 			return nil
@@ -64,29 +70,129 @@ func monitor(ctx context.Context, name string, r io.Reader, raw bool, emit func(
 		invalid := fmt.Errorf("unrecognized %s input at line %d", name, n)
 		switch name {
 		case "ping-s":
-			if m := pingStart.FindStringSubmatch(line); m != nil {
-				dest = m[1]
-				size = number(m[2], raw)
-			} else if m := pingReply.FindStringSubmatch(line); m != nil {
-				reply := map[string]any{"type": "reply", "destination_ip": dest, "sent_bytes": size, "pattern": nil, "timestamp": nil, "response_bytes": number(m[1], raw), "response_ip": m[2], "icmp_seq": number(m[3], raw), "ttl": number(m[4], raw), "time_ms": rate(m[5], raw), "duplicate": strings.Contains(line, "DUP!")}
-				if err := emit(Record{Data: reply}); err != nil {
+			if detail != nil && f[0] != "Vr" {
+				if len(f) == 12 && f[0] == "4" {
+					for i, k := range strings.Fields("vr hl tos len id flg off ttl pro cks") {
+						if raw {
+							detail[k] = f[i]
+						} else if n, e := strconv.ParseUint(f[i], 16, 64); e == nil {
+							detail[k] = n
+						}
+					}
+					detail["src"], detail["dst"] = f[10], f[11]
+				}
+				if err := emit(Record{Data: detail}); err != nil {
 					return err
 				}
-			} else if m := pingStats.FindStringSubmatch(line); m != nil {
-				current = map[string]any{"type": "summary", "destination_ip": dest, "sent_bytes": size, "pattern": nil, "packets_transmitted": number(m[1], raw), "packets_received": number(m[2], raw), "packet_loss_percent": rate(m[3], raw), "time_ms": rate(m[4], raw), "duplicates": number("0", raw), "errors": nil, "corrupted": nil}
-			} else if strings.HasPrefix(line, "rtt ") && current != nil && len(f) >= 4 {
+				detail = nil
+			}
+			if strings.HasPrefix(line, "PATTERN: ") {
+				pattern = strings.TrimPrefix(line, "PATTERN: ")
+				continue
+			}
+			if m := pingStart.FindStringSubmatch(line); m != nil {
+				dest = m[2]
+				size = number(m[4], raw)
+				bsd = m[3] == ":"
+				continue
+			}
+			if m := ping6Start.FindStringSubmatch(line); m != nil {
+				dest = m[3]
+				size = number(m[1], raw)
+				bsd = true
+				continue
+			}
+			if strings.HasPrefix(line, "---") || strings.HasPrefix(line, "pipe ") || strings.HasPrefix(line, "WARNING:") {
+				continue
+			}
+			if m := pingStats.FindStringSubmatch(line); m != nil {
+				current = object{"type": "summary", "destination_ip": dest, "sent_bytes": size, "pattern": pattern, "packets_transmitted": number(m[1], raw), "packets_received": number(m[2], raw), "packet_loss_percent": rate(m[4], raw), "duplicates": number("0", raw), "errors": nil, "corrupted": nil}
+				if m[5] != "" {
+					current["time_ms"] = rate(m[5], raw)
+				}
+				for _, extra := range strings.Split(m[3], ",") {
+					parts := strings.Fields(extra)
+					if len(parts) == 2 {
+						current[parts[1]] = number(strings.TrimPrefix(parts[0], "+"), raw)
+					}
+				}
+				continue
+			}
+			if (f[0] == "rtt" || f[0] == "round-trip") && current != nil && len(f) >= 4 {
 				values := strings.Split(f[3], "/")
-				if len(values) != 4 {
+				if len(values) < 3 || len(values) > 4 {
 					return invalid
 				}
+				current["round_trip_ms_stddev"] = nil
 				for i, k := range []string{"min", "avg", "max", "stddev"} {
-					current["round_trip_ms_"+k] = rate(values[i], raw)
+					if i < len(values) {
+						current["round_trip_ms_"+k] = rate(values[i], raw)
+					}
 				}
 				if err := flush(); err != nil {
 					return err
 				}
-			} else if !strings.HasPrefix(line, "---") {
-				return invalid
+				continue
+			}
+			var ts any
+			if strings.HasPrefix(line, "[") {
+				if stamp, tail, ok := strings.Cut(line, "] "); ok {
+					ts = rate(stamp[1:], raw)
+					line = tail
+				}
+			}
+			reply := object{"destination_ip": dest, "sent_bytes": size, "pattern": pattern}
+			if !bsd {
+				reply["timestamp"] = ts
+			}
+			switch {
+			case pingReply.MatchString(line):
+				m := pingReply.FindStringSubmatch(line)
+				reply["type"] = "reply"
+				reply["response_bytes"] = number(m[1], raw)
+				reply["response_ip"] = m[2]
+				reply["icmp_seq"] = number(m[3], raw)
+				reply["ttl"] = number(m[4], raw)
+				reply["time_ms"] = rate(m[5], raw)
+				reply["duplicate"] = strings.Contains(line, "DUP!")
+				if seq, e := strconv.ParseUint(m[3], 10, 16); bsd && e == nil {
+					reply["duplicate"] = sequences[seq] || reply["duplicate"] == true
+					sequences[seq] = true
+				}
+			case strings.HasPrefix(line, "no answer yet for icmp_seq=") || strings.HasPrefix(line, "Request timeout for icmp_seq "):
+				reply["type"] = "timeout"
+				reply["icmp_seq"] = number(line[strings.LastIndexAny(line, " =")+1:], raw)
+				if bsd {
+					reply["duplicate"] = false
+				}
+			case pingError.MatchString(line):
+				m := pingError.FindStringSubmatch(line)
+				reply["type"] = strings.ReplaceAll(strings.ToLower(m[3]), " ", "_")
+				reply["response_ip"] = m[1]
+				reply["icmp_seq"] = number(m[2], raw)
+			case strings.Contains(line, " bytes from ") && !pingDetail.MatchString(line):
+				reply = object{"type": "unparsable_line", "unparsed_line": line}
+			case pingDetail.MatchString(line):
+				m := pingDetail.FindStringSubmatch(line)
+				kind, _, _ := strings.Cut(strings.ToLower(m[3]), "(")
+				kind, _, _ = strings.Cut(kind, " mtu =")
+				kind, _, _ = strings.Cut(kind, ":")
+				kind = strings.ReplaceAll(strings.TrimSpace(strings.ReplaceAll(kind, ",", "")), " ", "_")
+				switch kind {
+				case "destination_host_unreachable", "time_to_live_exceeded", "frag_needed_and_df_set", "redirect_type_of_service_and_host", "destination_host_unreachable_for_type_of_service", "communication_prohibited_by_filter", "no_route_to_destination", "destination_administratively_unreachable", "destination_unreachable_beyond_scope", "packet_too_big", "destination_unreachable_bad_code":
+					detail = reply
+					detail["type"] = kind
+					detail["response_ip"] = m[2]
+					detail["response_bytes"] = number(m[1], raw)
+					continue
+				default:
+					reply = object{"type": "unparsable_line", "unparsed_line": line}
+				}
+			default:
+				continue
+			}
+			if err := emit(Record{Data: reply}); err != nil {
+				return err
 			}
 		case "rsync-s":
 			if m := transfer.FindStringSubmatch(line); m != nil {
@@ -170,6 +276,9 @@ func monitor(ctx context.Context, name string, r io.Reader, raw bool, emit func(
 	}
 	if err := scanner.Err(); err != nil {
 		return err
+	}
+	if detail != nil {
+		return emit(Record{Data: detail})
 	}
 	return flush()
 }

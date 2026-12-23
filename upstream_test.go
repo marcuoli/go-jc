@@ -83,8 +83,8 @@ func TestUpstreamPairs(t *testing.T) {
 			if e != nil || !json.Valid(want) {
 				continue
 			}
-			checked++
 			t.Run(name+"/"+path, func(t *testing.T) {
+				checked++
 				result, e := jc.Parse(name, input)
 				if e != nil {
 					t.Error(e)

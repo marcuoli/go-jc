@@ -13,7 +13,6 @@ import (
 
 func capture(name string) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
-		first, _, _ := strings.Cut(string(b), "\n")
 		result := object{}
 		rows := []any{}
 		err := Stream(ctx, name+"-s", bytes.NewReader(b), func(r Record) error {
@@ -53,8 +52,20 @@ func capture(name string) Parser {
 		}
 		switch name {
 		case "ping":
-			if f := strings.Fields(first); len(f) > 1 {
-				result["destination"] = f[1]
+			for _, line := range strings.Split(string(b), "\n") {
+				if m := pingStart.FindStringSubmatch(line); m != nil {
+					if host := strings.TrimSpace(m[1]); host != "" {
+						result["destination"] = host
+					}
+				}
+				if m := ping6Start.FindStringSubmatch(line); m != nil {
+					result["source_ip"] = m[2]
+				}
+				if strings.HasPrefix(line, "--- ") && result["source_ip"] != nil {
+					if f := strings.Fields(line); len(f) > 1 {
+						result["destination"] = f[1]
+					}
+				}
 			}
 			result["responses"] = rows
 			return result, nil

@@ -108,11 +108,6 @@ func config(name string) Parser {
 					return nil, invalid
 				}
 				rows = append(rows, map[string]any{"fs_spec": f[0], "fs_file": f[1], "fs_vfstype": f[2], "fs_mntops": f[3], "fs_freq": number(f[4], o.Raw), "fs_passno": number(f[5], o.Raw)})
-			case "mount":
-				if len(f) != 6 || f[1] != "on" || f[3] != "type" {
-					return nil, invalid
-				}
-				rows = append(rows, map[string]any{"filesystem": f[0], "mount_point": f[2], "type": f[4], "options": strings.Split(strings.Trim(f[5], "()"), ",")})
 			case "resolve-conf":
 				if len(f) < 2 {
 					return nil, invalid
@@ -168,7 +163,7 @@ func config(name string) Parser {
 				}
 			}
 		}
-		if name == "fstab" || name == "mount" || name == "hashsum" {
+		if name == "fstab" || name == "hashsum" {
 			return rows, nil
 		}
 		return obj, nil

@@ -36,6 +36,8 @@ and retain line diagnostics for those records.
 
 Use Result.Decode to project data into your own struct. The parsers/df
 package exposes typed filesystem records with pointers for optional numbers.
+For interface counters, use `parsers/ifconfig.ParseReader(ctx, entry, 8<<20)`.
+This preserves missing counters as nil and accepts multiple addresses per interface.
 
 ## CLI
 

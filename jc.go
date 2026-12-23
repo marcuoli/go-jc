@@ -205,7 +205,7 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 		}
 		raw := o.Raw
 		switch res.Parser {
-		case "blkid", "proc", "swapon", "getfacl", "xrandr":
+		case "proc", "swapon", "getfacl", "xrandr":
 			raw = false
 		case "ps":
 			raw = true

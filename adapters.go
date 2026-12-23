@@ -76,21 +76,6 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 					}
 				}
 			}
-		case "arp":
-			rename(row, "device", "iface")
-			rename(row, "flags", "flags_mask")
-			if row["mask"] == nil {
-				delete(row, "mask")
-			}
-		case "blkid":
-			if tags, ok := row["tags"].([]any); ok {
-				for _, tag := range tags {
-					if pair, ok := tag.(object); ok {
-						row[strings.ToLower(asText(pair["name"]))] = pair["value"]
-					}
-				}
-				delete(row, "tags")
-			}
 		case "file":
 			rename(row, "file", "filename")
 		case "findmnt":
@@ -150,39 +135,6 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 			row["id"] = asText(row["vendor_id"]) + ":" + asText(row["product_id"])
 			delete(row, "vendor_id")
 			delete(row, "product_id")
-		case "netstat", "ss":
-			if name == "netstat" {
-				proto := asText(row["proto"])
-				row["kind"] = "network"
-				row["transport_protocol"] = strings.TrimSuffix(proto, "6")
-				row["network_protocol"] = "ipv4"
-				if strings.HasSuffix(proto, "6") {
-					row["network_protocol"] = "ipv6"
-				}
-			}
-			for _, k := range []string{"info", "process"} {
-				if row[k] == nil {
-					delete(row, k)
-				}
-			}
-			if !raw {
-				for _, key := range []string{"local_port", "peer_port", "foreign_port"} {
-					if n, ok := number(asText(row[key]), false).(int64); ok {
-						row[key+"_num"] = n
-					}
-				}
-			}
-		case "route":
-			if !raw {
-				var flags []string
-				for _, flag := range asText(row["flags"]) {
-					label := map[rune]string{'U': "UP", 'G': "GATEWAY", 'H': "HOST", 'D': "DYNAMIC", 'M': "MODIFIED", '!': "REJECT"}[flag]
-					if label != "" {
-						flags = append(flags, label)
-					}
-				}
-				row["flags_pretty"] = flags
-			}
 		case "swapon":
 			if !raw {
 				for _, key := range []string{"size", "used"} {
