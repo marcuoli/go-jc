@@ -12,6 +12,9 @@ func TestCLI(t *testing.T) {
 		input, expected string
 		status          int
 	}{
+		{[]string{"--yaml"}, "foo: 1\n", "[{\"foo\":1}]\n", 0},
+		{[]string{"--env", "-rp"}, "A=x\n", "{\n  \"A\": \"x\"\n}\n", 0},
+		{[]string{"--env", "-ry"}, "A=x\n", "---\n\"A\": \"x\"\n", 0},
 		{[]string{"--env", "-r"}, "A=x\n", "{\"A\":\"x\"}\n", 0},
 		{[]string{"--csv-s"}, "a,b\n1,2\n3,4\n", "{\"a\":\"1\",\"b\":\"2\"}\n{\"a\":\"3\",\"b\":\"4\"}\n", 0},
 		{[]string{"--unknown-parser"}, "x", "", 100},

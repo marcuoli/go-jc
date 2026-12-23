@@ -170,8 +170,14 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 	if p == nil {
 		p = native[name]
 	}
+	var dfRows []any
+	if p == nil && name == "df" && o.Variant == "" {
+		dfRows, res.Variant, err = specialDF(input, o.Raw)
+	}
 	if p != nil {
 		res.Data, err = p(ctx, input, o)
+	} else if res.Variant != "" {
+		res.Data = dfRows
 	} else {
 		reg, e := embedded()
 		if e != nil {

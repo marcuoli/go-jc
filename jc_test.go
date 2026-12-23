@@ -85,9 +85,6 @@ func TestInventory(t *testing.T) {
 // host commands are collected. Each sample runs in both output modes.
 func TestReference(t *testing.T) {
 	python := os.Getenv("JC_REFERENCE_PYTHON")
-	if python == "" {
-		t.Skip("set JC_REFERENCE_PYTHON for differential testing")
-	}
 	samples := map[string]string{
 		"acpi":                "Battery 0: Discharging, 81%, 02:30:00 remaining\n",
 		"ansible-list-tags":   "playbook: test.yml\n  play #1 (all): all TAGS: []\n      TASK TAGS: [web, test]\n",
@@ -210,17 +207,25 @@ def parse(name,text,raw):
         return list(jc.parse(parser,text.splitlines(True),raw=raw,quiet=True))
     return jc.parse(parser,text,raw=raw,quiet=True)
 print(json.dumps({k:[parse(k,v,r) for r in (False,True)] for k,v in samples.items()}))`
-	input, _ := json.Marshal(samples)
-	cmd := exec.CommandContext(t.Context(), python, "-B", "-c", script)
-	cmd.Stdin = bytes.NewReader(input)
-	cmd.Stderr = os.Stderr
-	b, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var expected map[string][]json.RawMessage
-	if err = json.Unmarshal(b, &expected); err != nil {
-		t.Fatal(err)
+	if python != "" {
+		input, _ := json.Marshal(samples)
+		cmd := exec.CommandContext(t.Context(), python, "-B", "-c", script)
+		cmd.Stdin = bytes.NewReader(input)
+		cmd.Stderr = os.Stderr
+		b, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = json.Unmarshal(b, &expected); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		t.Log("SDK smoke checks only. Set JC_REFERENCE_PYTHON for comparisons")
+		expected = make(map[string][]json.RawMessage)
+		for name := range samples {
+			expected[name] = make([]json.RawMessage, 2)
+		}
 	}
 	for name, s := range samples {
 		if len(expected[name]) != 2 {
@@ -237,8 +242,28 @@ print(json.dumps({k:[parse(k,v,r) for r in (False,True)] for k,v in samples.item
 				r, err = jc.Parse(name, []byte(s), jc.WithRaw(mode == 1))
 			}
 			got, e := json.Marshal(r.Data)
-			if err != nil || e != nil || !reflect.DeepEqual(decode(t, got), decode(t, want)) {
+			if err != nil || e != nil || want != nil && !reflect.DeepEqual(decode(t, got), decode(t, want)) {
 				t.Errorf("%s mode %d got %s (%v), want %s", name, mode, got, err, want)
+			}
+			if exe := os.Getenv("JC_REFERENCE_CLI"); exe != "" {
+				args := []string{"--" + name}
+				if mode == 1 {
+					args = append(args, "-r")
+				}
+				cmd := exec.CommandContext(t.Context(), exe, args...)
+				cmd.Stdin = strings.NewReader(s)
+				cmd.Stderr = os.Stderr
+				output, err := cmd.Output()
+				if err != nil {
+					t.Errorf("CLI %s: %v", name, err)
+					continue
+				}
+				if strings.HasSuffix(name, "-s") {
+					output = append(append([]byte("["), bytes.ReplaceAll(bytes.TrimSpace(output), []byte("\n"), []byte(","))...), ']')
+				}
+				if !json.Valid(output) || !reflect.DeepEqual(decode(t, output), decode(t, got)) {
+					t.Errorf("CLI %s mode %d diverges from SDK", name, mode)
+				}
 			}
 		}
 	}

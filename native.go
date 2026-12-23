@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go.yaml.in/yaml/v3"
 	"io"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -68,6 +70,11 @@ func parseYAML(_ context.Context, b []byte, _ Options) (any, error) {
 		} else if err != nil {
 			return nil, err
 		}
+		// YAML permits non-string mapping keys and non-finite floats.
+		// Reject values that would fail later during archive serialization.
+		if _, err := json.Marshal(data); err != nil {
+			return nil, fmt.Errorf("YAML document %d: %w", len(docs)+1, err)
+		}
 		docs = append(docs, data)
 	}
 }
@@ -82,6 +89,7 @@ func number(s string, raw bool) any {
 }
 func parseFree(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
+	modern := bytes.Contains(b, []byte("Gi")) || bytes.Contains(b, []byte("Mi")) || bytes.Contains(b, []byte("Ki"))
 	var header []string
 	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
@@ -91,7 +99,7 @@ func parseFree(ctx context.Context, b []byte, o Options) (any, error) {
 		if len(fields) == 0 {
 			continue
 		}
-		if header == nil {
+		if header == nil || fields[0] == "total" {
 			if fields[0] != "total" {
 				return nil, errors.New("missing free header")
 			}
@@ -103,7 +111,24 @@ func parseFree(ctx context.Context, b []byte, o Options) (any, error) {
 		}
 		row := map[string]any{"type": strings.TrimSuffix(fields[0], ":")}
 		for i, s := range fields[1:] {
-			row[strings.ReplaceAll(header[i], "/", "_")] = number(s, o.Raw)
+			key := strings.ReplaceAll(header[i], "/", "_")
+			row[key] = number(s, o.Raw)
+			if o.Raw || !strings.ContainsAny(s, "KMGTPEZYBki") {
+				continue
+			}
+			base := int64(1024)
+			if modern && !strings.HasSuffix(s, "i") {
+				base = 1000
+			}
+			if size, ok := scaledDF(s, base).(*big.Int); ok {
+				row[key+"_bytes"] = size
+				// Round KiB independently while preserving the byte count.
+				units, rem := new(big.Int).QuoRem(size, big.NewInt(1024), new(big.Int))
+				if rem.Int64() > 512 || rem.Int64() == 512 && units.Bit(0) != 0 {
+					units.Add(units, big.NewInt(1))
+				}
+				row[key] = units
+			}
 		}
 		rows = append(rows, row)
 	}

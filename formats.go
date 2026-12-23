@@ -48,6 +48,9 @@ func parseXML(ctx context.Context, b []byte, o Options) (any, error) {
 		current := stack[len(stack)-1]
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if len(stack) > 512 {
+				return nil, errors.New("XML nesting exceeds 512 levels")
+			}
 			if len(stack) == 1 && len(root.fields) > 0 {
 				return nil, errors.New("multiple XML roots")
 			}
