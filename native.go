@@ -41,7 +41,7 @@ var native = map[string]Parser{
 	"nfsiostat": table("nfsiostat"),
 	"vmstat":    table("vmstat"), "iostat": table("iostat"), "mpstat": table("mpstat"), "pidstat": table("pidstat"),
 	"git-log": table("git-log"), "mbox": table("mbox"), "cef": table("cef"), "kconfig": config("ini"), "systemctl-ls": systemTable("systemctl-ls"),
-	"traceroute": trace, "ntpq": systemTable("ntpq"), "upsc": upsc, "rpm-qi": readBlocks("rpm-qi"),
+	"tracepath": parseTracepath, "traceroute": trace, "ntpq": systemTable("ntpq"), "upsc": upsc, "rpm-qi": readBlocks("rpm-qi"),
 	"systemctl-lj": systemTable("systemctl-lj"), "systemctl-luf": systemTable("systemctl-luf"),
 	"asciitable": systemTable("asciitable"), "asciitable-m": systemTable("asciitable-m"),
 	"jobs": records("jobs"), "typeset": records("typeset"), "brew-search": records("brew-search"),

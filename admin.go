@@ -282,6 +282,7 @@ func pools(status bool) Parser {
 		rows := []any{}
 		var pool map[string]any
 		config := false
+		field, parent := "", ""
 		for _, line := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -299,9 +300,18 @@ func pools(status bool) Parser {
 					return nil, errors.New("invalid zpool I/O row")
 				}
 				row := map[string]any{"pool": f[0]}
+				if line[0] == ' ' {
+					row["parent"] = parent
+				} else {
+					parent = f[0]
+				}
 				for i, k := range []string{"cap_alloc", "cap_free", "ops_read", "ops_write", "bw_read", "bw_write"} {
 					v := f[i+1]
-					if !o.Raw && strings.ContainsAny(v[len(v)-1:], "KMGTPE") {
+					if !o.Raw && strings.HasPrefix(k, "ops_") {
+						row[k] = dfBytes(v)
+					} else if !o.Raw && v == "-" {
+						row[k] = nil
+					} else if !o.Raw && strings.ContainsAny(v[len(v)-1:], "KMGTPE") {
 						row[k+"_unit"] = v[len(v)-1:]
 						row[k] = rate(v[:len(v)-1], false)
 					} else {
@@ -311,7 +321,8 @@ func pools(status bool) Parser {
 				rows = append(rows, row)
 				continue
 			}
-			if k, v, ok := strings.Cut(s, ":"); ok && !strings.Contains(k, " ") {
+			if k, v, ok := strings.Cut(s, ":"); ok && !strings.Contains(k, " ") && !strings.HasPrefix(line, "\t") && (v == "" || strings.HasPrefix(v, " ")) {
+				field = k
 				if k == "pool" {
 					pool = map[string]any{}
 					rows = append(rows, pool)
@@ -325,9 +336,29 @@ func pools(status bool) Parser {
 				} else {
 					pool[k] = strings.TrimSpace(v)
 				}
-			} else if config && len(f) >= 5 && f[0] != "NAME" {
-				item := map[string]any{"name": f[0], "state": f[1], "read": number(f[2], o.Raw), "write": number(f[3], o.Raw), "checksum": number(f[4], o.Raw)}
-				pool["config"] = append(pool["config"].([]any), item)
+			} else if config && f[0] != "NAME" {
+				var state any
+				if len(f) > 1 {
+					state = f[1]
+				}
+				item := object{"name": f[0], "state": state, "read": nil, "write": nil, "checksum": nil}
+				start := 2
+				if len(f) >= 5 && dfBytes(f[2]) != nil {
+					for j, k := range []string{"read", "write", "checksum"} {
+						if o.Raw {
+							item[k] = f[j+2]
+						} else {
+							item[k] = dfBytes(f[j+2])
+						}
+					}
+					start = 5
+				}
+				if len(f) > start {
+					item["errors"] = strings.Join(f[start:], " ")
+				}
+				pool["config"] = append(entries(pool["config"]), item)
+			} else if pool != nil && !config && field != "" {
+				pool[field] = asText(pool[field]) + "\n" + s
 			}
 		}
 		return rows, nil

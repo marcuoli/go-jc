@@ -8,6 +8,9 @@ import (
 
 func cron(withUser bool) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		if strings.TrimSpace(string(b)) == "" {
+			return object{}, nil
+		}
 		variables, schedule, aliases := []any{}, []any{}, []any{}
 		for i, line := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
@@ -18,7 +21,7 @@ func cron(withUser bool) Parser {
 				continue
 			}
 			if key, value, ok := strings.Cut(line, "="); ok && !strings.ContainsAny(strings.TrimSpace(key), " \t") {
-				variables = append(variables, map[string]any{"name": strings.TrimSpace(key), "value": strings.TrimSpace(value)})
+				variables = append(variables, map[string]any{"name": strings.TrimSpace(key), "value": strings.Trim(strings.TrimSpace(value), "\"")})
 				continue
 			}
 			invalid := fmt.Errorf("invalid schedule line %d", i+1)
@@ -33,6 +36,15 @@ func cron(withUser bool) Parser {
 			}
 			for _, key := range fields {
 				j := strings.IndexAny(line, " \t")
+				if j < 0 && alias {
+					if key == "occurrence" {
+						row[key] = strings.TrimPrefix(line, "@")
+					} else {
+						row[key] = nullable(line)
+					}
+					line = ""
+					continue
+				}
 				if j < 0 {
 					return nil, invalid
 				}
@@ -47,7 +59,7 @@ func cron(withUser bool) Parser {
 					row[key] = strings.Split(v, ",")
 				}
 			}
-			row["command"] = line
+			row["command"] = nullable(line)
 			if alias {
 				aliases = append(aliases, row)
 			} else {
