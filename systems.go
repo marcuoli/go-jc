@@ -35,6 +35,40 @@ func sshConfig(server bool) Parser {
 					row["host_list"] = strings.Fields(value)
 				}
 			}
+			if server && !o.Raw {
+				switch key {
+				case "clientalivecountmax", "clientaliveinterval", "logingracetime", "maxauthtries", "maxsessions", "x11displayoffset", "x11maxdisplays":
+					row[key] = number(value, false)
+					continue
+				case "maxstartups", "rekeylimit":
+					keys := []string{"maxstartups", "maxstartups_rate", "maxstartups_full"}
+					if key == "rekeylimit" {
+						keys = []string{"rekeylimit", "rekeylimit_time"}
+					}
+					for j, v := range strings.Fields(strings.ReplaceAll(value, ":", " ")) {
+						if j < len(keys) {
+							row[keys[j]] = number(v, false)
+						}
+					}
+					continue
+				case "subsystem":
+					n, c, _ := strings.Cut(value, " ")
+					row["subsystem"] = n
+					row["subsystem_command"] = c
+					row["subsystem_list"] = append(entries(row["subsystem_list"]), object{"name": n, "command": c})
+					continue
+				case "acceptenv", "authorizedkeysfile", "ipqos", "permitopen", "permitlisten":
+					list, _ := row[key].([]string)
+					row[key] = append(list, strings.Fields(value)...)
+					continue
+				case "casignaturealgorithms", "ciphers", "gssapikexalgorithms", "hostbasedacceptedalgorithms", "hostkeyalgorithms", "kexalgorithms", "macs", "pubkeyacceptedalgorithms", "hostbasedacceptedkeytypes", "pubkeyacceptedkeytypes":
+					if value != "" && strings.ContainsAny(value[:1], "+-^") {
+						row[key+"_strategy"] = value[:1]
+					}
+					row[key] = strings.Split(strings.TrimLeft(value, "+-^"), ",")
+					continue
+				}
+			}
 			var v any = value
 			if key == "port" {
 				v = number(value, o.Raw)

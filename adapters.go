@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type object = map[string]any
@@ -135,6 +136,9 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 			delete(row, "marker")
 		case "wc":
 			rename(row, "bytes", "characters")
+			if row["filename"] == nil {
+				row["filename"] = nil
+			}
 
 		}
 	}
@@ -256,6 +260,8 @@ func adaptResult(name string, data any, opts Options, input []byte) any {
 		for key, value := range row {
 			k := fieldKey(key)
 			switch k {
+			case "filesystem_revision_#":
+				k = "filesystem_revision_number"
 			case "last_password_change":
 				k = "password_last_changed"
 			case "minimum_number_of_days_between_password_change":
@@ -267,6 +273,15 @@ func adaptResult(name string, data any, opts Options, input []byte) any {
 			}
 			if s, ok := value.(string); ok {
 				value = number(s, raw)
+			}
+			if name == "tune2fs" && !raw {
+				if ts, e := time.ParseInLocation(time.ANSIC, asText(value), opts.Location); e == nil {
+					result[k+"_epoch"] = ts.Unix()
+					result[k+"_epoch_utc"] = nil
+				}
+			}
+			if k == "filesystem_features" && !raw {
+				value = strings.Fields(asText(value))
 			}
 			result[k] = value
 		}

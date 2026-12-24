@@ -46,7 +46,7 @@ var native = map[string]Parser{
 	"asciitable": systemTable("asciitable"), "asciitable-m": systemTable("asciitable-m"),
 	"jobs": records("jobs"), "typeset": records("typeset"), "brew-search": records("brew-search"),
 	"crontab": cron(false), "crontab-u": cron(true), "m3u": playlist,
-	"findmnt": findMounts, "ip-route": records("ip-route"), "find": records("find"), "os-prober": records("os-prober"),
+	"file": lines("file"), "findmnt": findMounts, "ip-route": records("ip-route"), "find": records("find"), "os-prober": records("os-prober"),
 	"apt-cache-show": readBlocks("apt-cache-show"), "pip-show": pipShow,
 	"ssh-conf": sshConfig(false), "sshd-conf": sshConfig(true), "timestamp": timestamp,
 	"shadow": records("shadow"), "gshadow": records("gshadow"), "pgpass": records("pgpass"),
@@ -143,6 +143,7 @@ func lines(name string) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
 		rows := []any{}
 		obj := map[string]any{}
+		lastEnv := ""
 		for i, line := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -153,6 +154,15 @@ func lines(name string) Parser {
 			}
 			bad := fmt.Errorf("invalid %s line %d", name, i+1)
 			switch name {
+			case "file":
+				file, desc, ok := strings.Cut(line, ": ")
+				if j := strings.Index(line, ":  "); j >= 0 {
+					file, desc = line[:j], line[j+1:]
+				}
+				if ok {
+					rows = append(rows, map[string]any{"filename": file, "type": strings.TrimSpace(desc)})
+				}
+				continue
 			case "hosts":
 				text, _, _ := strings.Cut(line, "#")
 				fields := strings.Fields(text)
@@ -179,6 +189,18 @@ func lines(name string) Parser {
 				}
 			default:
 				k, v, ok := strings.Cut(line, "=")
+				if name == "env" {
+					if lastEnv != "" && (!ok || strings.ContainsAny(k, " \t")) {
+						if o.Raw {
+							obj[lastEnv] = asText(obj[lastEnv]) + "\n" + line
+						} else {
+							prev := rows[len(rows)-1].(map[string]any)
+							prev["value"] = asText(prev["value"]) + "\n" + line
+						}
+						continue
+					}
+					lastEnv = k
+				}
 				if !ok {
 					return nil, bad
 				}

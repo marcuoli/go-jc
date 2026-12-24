@@ -136,6 +136,10 @@ func display(rows []any, input []byte) any {
 			continue
 		}
 		device := object{"props": object{}, "is_connected": out["status"] == "connected", "is_primary": out["primary"] == true, "device_name": out["name"], "rotation": "normal", "reflection": "normal", "dimension_width": out["width_mm"], "dimension_height": out["height_mm"]}
+		if out["width_mm"] == nil {
+			delete(device, "dimension_width")
+			delete(device, "dimension_height")
+		}
 		if m := geometry.FindStringSubmatch(asText(out["geometry"])); m != nil {
 			for i, k := range strings.Fields("resolution_width resolution_height offset_width offset_height") {
 				device[k] = number(m[i+1], false)

@@ -159,15 +159,66 @@ func windowsDir(ctx context.Context, b []byte, o Options) (any, error) {
 func netrc(ctx context.Context, b []byte, _ Options) (any, error) {
 	rows := []any{}
 	var row map[string]any
-	f := strings.Fields(string(b))
+	var f []string
+	var macros = map[int][]string{}
+	macro := -1
+	for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+		if macro >= 0 {
+			if strings.Trim(line, " \t") == "" {
+				macro = -1
+			} else {
+				macros[macro] = append(macros[macro], line)
+			}
+			continue
+		}
+		var word strings.Builder
+		quoted, escaped, started := false, false, false
+		flush := func() {
+			if started {
+				f = append(f, word.String())
+				word.Reset()
+				started = false
+			}
+		}
+		for _, c := range line {
+			if !quoted && !escaped && c == '#' && !started {
+				break
+			}
+			if !quoted && !escaped && (c == ' ' || c == '\t') {
+				flush()
+				continue
+			}
+			started = true
+			switch {
+			case escaped:
+				word.WriteRune(c)
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				quoted = !quoted
+			default:
+				word.WriteRune(c)
+			}
+		}
+		flush()
+		if len(f) >= 2 && f[len(f)-2] == "macdef" {
+			macro = len(f) - 2
+			macros[macro] = []string{}
+		}
+	}
 	for i := 0; i < len(f); i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		k := f[i]
-		if k == "machine" || k == "default" {
+		if k == "machine" || k == "default" || k == "macdef" {
 			row = map[string]any{"machine": "default", "login": nil, "password": nil, "account": nil, "macdef": nil, "definition": nil}
 			rows = append(rows, row)
+			if k == "macdef" {
+				row["machine"] = nil
+				row["definition"] = macros[i]
+			}
 			if k == "default" {
 				continue
 			}

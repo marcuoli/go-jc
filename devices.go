@@ -195,7 +195,7 @@ func deviceRows(name string) Parser {
 				if m == nil {
 					return nil, errors.New("invalid extension version")
 				}
-				row = map[string]any{"category": category, "enabled": f[0], "active": f[1], "team_id": f[2], "bundle_id": m[1], "version": m[2], "build": m[3], "name": f[4], "state": strings.Trim(f[5], "[]")}
+				row = map[string]any{"category": category, "enabled": f[0], "active": f[1], "team_id": nullable(strings.TrimPrefix(f[2], "-")), "bundle_id": m[1], "version": m[2], "build": m[3], "name": f[4], "state": strings.Trim(f[5], "[]")}
 				if !o.Raw {
 					row["enabled"] = f[0] == "*"
 					row["active"] = f[1] == "*"
@@ -222,6 +222,7 @@ func deviceRows(name string) Parser {
 }
 
 func certbot(ctx context.Context, b []byte, o Options) (any, error) {
+	var account object
 	rows := []any{}
 	var row map[string]any
 	for _, line := range strings.Split(string(b), "\n") {
@@ -229,6 +230,19 @@ func certbot(ctx context.Context, b []byte, o Options) (any, error) {
 			return nil, err
 		}
 		k, v, _ := strings.Cut(strings.TrimSpace(line), ": ")
+		if server, ok := strings.CutPrefix(k, "Account details for server "); ok {
+			account = object{"server": strings.TrimSuffix(server, ":")}
+			continue
+		}
+		if account != nil {
+			if k == "Account URL" {
+				account["url"] = v
+			}
+			if k == "Email contact" {
+				account["email"] = v
+			}
+			continue
+		}
 		if k == "Certificate Name" {
 			row = map[string]any{"name": v}
 			rows = append(rows, row)
@@ -243,19 +257,22 @@ func certbot(ctx context.Context, b []byte, o Options) (any, error) {
 		case "Expiry Date":
 			date, state, _ := strings.Cut(v, " (")
 			row["expiration_date"] = date
-			row["validity"] = strings.TrimSuffix(state, ")")
+			row["validity"] = strings.TrimPrefix(strings.TrimSuffix(state, ")"), "VALID: ")
 			if !o.Raw {
 				ts, err := time.Parse("2006-01-02 15:04:05-07:00", date)
 				if err != nil {
 					return nil, err
 				}
-				row["expiration_date_epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, time.Local).Unix()
+				row["expiration_date_epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, o.Location).Unix()
 				row["expiration_date_epoch_utc"] = ts.Unix()
 				row["expiration_date_iso"] = ts.Format("2006-01-02T15:04:05-07:00")
 			}
 		case "Certificate Path", "Private Key Path", "Key Type", "Serial Number":
 			row[fieldKey(k)] = v
 		}
+	}
+	if account != nil {
+		return object{"account": account}, nil
 	}
 	return map[string]any{"certificates": rows}, nil
 }

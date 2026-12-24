@@ -361,6 +361,14 @@ func simpleOutput(name string) Parser {
 				if !ok {
 					return nil, invalid
 				}
+				if k == "L" {
+					result[k] = number(v, o.Raw)
+					continue
+				}
+				if k == "S" {
+					result[k] = append(entries(result[k]), v)
+					continue
+				}
 				if k == "E" {
 					if result[k] == nil {
 						result[k] = object{}
