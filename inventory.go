@@ -88,7 +88,7 @@ func pciIDs(ctx context.Context, b []byte, _ Options) (any, error) {
 	return map[string]any{"vendors": vendors}, nil
 }
 
-var dirRow = regexp.MustCompile("^([0-9/.-]+) +([0-9:]+(?: [AP]M)?) +([0-9,]+|<DIR>) +(.+)$")
+var dirRow = regexp.MustCompile("^([0-9/.-]+) +([0-9:]+(?: [AP]M)?) +([0-9,]+|<DIR>|<JUNCTION>|<SYMLINKD?>) +(.+)$")
 
 func windowsDir(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
@@ -106,14 +106,20 @@ func windowsDir(ctx context.Context, b []byte, o Options) (any, error) {
 		if m == nil {
 			continue
 		}
-		row := map[string]any{"parent": parent, "date": m[1], "time": m[2], "dir": m[3] == "<DIR>", "filename": m[4], "size": m[3]}
+		row := map[string]any{"parent": parent, "date": m[1], "time": m[2], "dir": strings.HasPrefix(m[3], "<") && m[3] != "<SYMLINK>", "filename": m[4], "size": m[3]}
+		if strings.HasPrefix(m[3], "<") && m[3] != "<DIR>" {
+			if j := strings.Index(m[4], " ["); j >= 0 && strings.HasSuffix(m[4], "]") {
+				row["filename"] = m[4][:j]
+				row["link_to"] = m[4][j+2 : len(m[4])-1]
+			}
+		}
 		if !o.Raw {
 			row["size"] = number(strings.ReplaceAll(m[3], ",", ""), false)
-			if m[3] == "<DIR>" {
+			if strings.HasPrefix(m[3], "<") {
 				row["size"] = nil
 			}
 			row["epoch"] = nil
-			if t, err := time.ParseInLocation("01/02/2006 03:04 PM", m[1]+" "+m[2], time.Local); err == nil {
+			if t, err := time.ParseInLocation("01/02/2006 03:04 PM", m[1]+" "+m[2], o.Location); err == nil {
 				row["epoch"] = t.Unix()
 			}
 		}

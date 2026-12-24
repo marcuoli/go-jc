@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"howett.net/plist"
 )
@@ -136,6 +137,11 @@ func accounts(name string) Parser {
 		var row map[string]any
 		result := map[string]any{"domain": ""}
 		members := false
+		field := ""
+		if name == "net-localgroup" {
+			result["domain"] = nil
+			result["comment"] = nil
+		}
 		for _, s := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -144,7 +150,25 @@ func accounts(name string) Parser {
 			if s == "" || strings.HasPrefix(s, "The command completed") {
 				continue
 			}
-			if name == "net-localgroup" && strings.HasPrefix(s, "---") {
+			if members && row == nil {
+				if name == "net-localgroup" {
+					rows = append(rows, object{"name": strings.TrimPrefix(s, "*"), "members": []string{}})
+				} else {
+					for _, user := range accountSeparator.Split(s, -1) {
+						rows = append(rows, object{"user_name": user})
+					}
+				}
+				continue
+			}
+			if origin, ok := strings.CutPrefix(s, "Aliases for "); ok {
+				result["account_origin"] = origin
+				continue
+			}
+			if origin, ok := strings.CutPrefix(s, "User accounts for "); ok {
+				result["account_origin"] = origin
+				continue
+			}
+			if strings.HasPrefix(s, "-----") {
 				members = true
 				continue
 			}
@@ -152,11 +176,16 @@ func accounts(name string) Parser {
 				row["members"] = append(row["members"].([]string), s)
 				continue
 			}
+			if row != nil && field == "logon_hours_allowed" && len(accountSeparator.Split(s, 2)) == 1 {
+				row[field] = asText(row[field]) + ", " + s
+				continue
+			}
 			pair := accountSeparator.Split(s, 2)
 			if len(pair) != 2 {
 				continue
 			}
-			key := fieldKey(pair[0])
+			key := fieldKey(strings.ReplaceAll(pair[0], "/", " "))
+			field = key
 			switch key {
 			case "alias_name":
 				row = map[string]any{"name": pair[1], "members": []string{}}
@@ -178,6 +207,21 @@ func accounts(name string) Parser {
 						row[key] = pair[1] == "Yes"
 					} else {
 						row[key] = pair[1]
+						if !o.Raw {
+							if ts, e := time.Parse("1/2/2006 3:04:05 PM", pair[1]); e == nil {
+								row[key] = ts.Format("2006-01-02T15:04:05")
+							}
+							if strings.HasSuffix(key, "_memberships") {
+								groups := []string{}
+								for _, g := range strings.Split(pair[1], "*") {
+									g = strings.TrimSpace(g)
+									if g != "" && g != "None" {
+										groups = append(groups, g)
+									}
+								}
+								row[key] = groups
+							}
+						}
 					}
 				}
 			}
