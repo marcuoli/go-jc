@@ -65,7 +65,10 @@ Only the CLI command form runs a program. Its prefix must match the catalog.
 Arguments can have side effects. Never pass untrusted archives as command arguments.
 Use named parsers for known captures.
 Automatic detection uses the embedded [jsonize](https://github.com/nao1215/jsonize)
-registry. Its additional commands appear in --list and may produce their own schemas.
+registry. The runtime data snapshot in `registry.zip` contains the upstream manifest
+and parser definitions. Run `go generate .` after updating jsonize. The tests
+verify every file against the selected module. Additional commands appear in
+--list and may produce their own schemas.
 The SDK supports custom parsers through NewRegistry. It does not load Python plugins.
 Use `-C` to force ANSI colors for JSON, `-m` for monochrome and `-d` or `-dd`
 for diagnostics. Generate completion scripts with `-B` (Bash), `-Z` (Zsh) or

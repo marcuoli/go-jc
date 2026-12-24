@@ -2,8 +2,10 @@
 package jc
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +18,6 @@ import (
 	"github.com/nao1215/jsonize/pkg/engine"
 	"github.com/nao1215/jsonize/pkg/registry"
 	"github.com/nao1215/jsonize/pkg/selector"
-	official "github.com/nao1215/jsonize/registry"
 )
 
 type State string
@@ -113,8 +114,20 @@ func (r *Registry) Register(name string, p Parser) error {
 }
 
 var defaults = NewRegistry()
+
+// The upstream embed also contains test captures and schema examples.
+// Ship only the byte-identical runtime metadata, verified in registry_test.go.
+//
+//go:generate go run ./internal/registrydata
+//go:embed registry.zip
+var registryData []byte
+
 var embedded = sync.OnceValues(func() (*registry.Registry, error) {
-	reg, err := registry.Load(registry.Source{Name: "embedded", FS: official.FS()})
+	files, err := zip.NewReader(bytes.NewReader(registryData), int64(len(registryData)))
+	if err != nil {
+		return nil, err
+	}
+	reg, err := registry.Load(registry.Source{Name: "embedded", FS: files})
 	if err != nil {
 		return nil, err
 	}
