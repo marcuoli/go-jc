@@ -133,16 +133,32 @@ func config(name string) Parser {
 					obj[f[0]] = f[1:]
 				}
 			case "hashsum":
+				if strings.HasPrefix(line, "\\") {
+					line = strings.NewReplacer("\\\\", "\\", "\\n", "\n", "\\r", "\r").Replace(line[1:])
+				}
+				if i, j := strings.Index(line, " ("), strings.LastIndex(line, ") = "); i > 0 && j >= i+2 {
+					var mode any
+					if !o.Raw {
+						mode = "binary"
+					}
+					rows = append(rows, map[string]any{"filename": line[i+2 : j], "hash": line[j+4:], "mode": mode})
+					continue
+				}
 				hash, tail, ok := strings.Cut(line, " ")
 				if !ok || len(tail) < 2 {
 					return nil, invalid
 				}
 				mode := tail[:1]
 				if !o.Raw {
-					if mode == "*" {
+					switch mode {
+					case "*":
 						mode = "binary"
-					} else {
+					case " ":
 						mode = "text"
+					case "^":
+						mode = "bits"
+					case "U":
+						mode = "universal"
 					}
 				}
 				rows = append(rows, map[string]any{"hash": hash, "filename": tail[1:], "mode": mode})

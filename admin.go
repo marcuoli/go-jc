@@ -44,9 +44,28 @@ func adminFields(name string) Parser {
 				}
 				continue
 			case "nsd-control":
-				k, v, ok := strings.Cut(text, "=")
-				if ok {
+				if strings.HasPrefix(text, "key: ") {
+					key := object{}
+					f := strings.Fields(text)[1:]
+					for i := 0; i+1 < len(f); i += 2 {
+						key[strings.TrimSuffix(f[i], ":")] = strings.Trim(f[i+1], "\"")
+					}
+					items = append(items, object{"key": key})
+					continue
+				}
+				if k, v, ok := strings.Cut(text, ":"); ok {
+					k = strings.TrimSpace(k)
+					v = strings.Trim(strings.TrimSpace(v), "\"")
+					if k == "zone" {
+						row = object{}
+						items = append(items, object{"zone": v, "status": row})
+					} else {
+						row[k] = number(v, false)
+					}
+				} else if k, v, ok := strings.Cut(text, "="); ok {
 					row[k] = decimal(v, false)
+				} else {
+					row["command"] = text
 				}
 				continue
 			case "php-fpm":

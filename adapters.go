@@ -61,7 +61,7 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 		case "debconf-show":
 			pkg, key, _ := strings.Cut(asText(row["name"]), "/")
 			row["packagename"] = pkg
-			row["name"] = key
+			row["name"] = fieldKey(key)
 			row["asked"] = row["seen"] == true || row["seen"] == "*"
 			delete(row, "seen")
 		case "file":

@@ -102,10 +102,24 @@ func records(name string) Parser {
 		rows := []any{}
 		obj := map[string]any{}
 		brewType := "formula"
+		lastLine := ""
 		for i, line := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			if name == "history" && lastLine != "" && strings.TrimSpace(line) != "" {
+				f := strings.Fields(line)
+				if _, ok := number(f[0], false).(int64); !ok {
+					if o.Raw {
+						obj[lastLine] = asText(obj[lastLine]) + "\n" + line
+					} else {
+						r := rows[len(rows)-1].(map[string]any)
+						r["command"] = asText(r["command"]) + "\n" + line
+					}
+					continue
+				}
+			}
+			original := strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t")
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
@@ -170,7 +184,13 @@ func records(name string) Parser {
 					return nil, bad
 				}
 				row["hits"] = number(f[0], o.Raw)
-				row["command"] = strings.Join(f[1:], " ")
+				tail := original[len(f[0]):]
+				if !strings.HasPrefix(tail, "\t") {
+					tail = strings.TrimLeft(tail, " ")
+				} else {
+					tail = tail[1:]
+				}
+				row["command"] = tail
 			case "git-diff":
 				parts := strings.Split(line, "\t")
 				if len(parts) < 2 || len(parts[0]) == 0 {
@@ -273,7 +293,7 @@ func records(name string) Parser {
 					return nil, bad
 				}
 				row["package"] = f[0]
-				row["version"] = f[1]
+				row["version"] = strings.Trim(f[1], "()")
 			case "git-ls-remote":
 				if len(f) != 2 {
 					return nil, bad
@@ -285,10 +305,8 @@ func records(name string) Parser {
 				row["commit"] = f[0]
 				row["reference"] = f[1]
 			case "history":
-				if len(f) < 2 {
-					return nil, bad
-				}
-				cmd := strings.TrimSpace(line[len(f[0]):])
+				lastLine = f[0]
+				cmd := strings.TrimLeft(original[len(f[0]):], " \t")
 				if o.Raw {
 					obj[f[0]] = cmd
 					continue

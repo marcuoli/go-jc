@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-var batteryLine = regexp.MustCompile("^Battery ([0-9]+): ([^,]+), ([0-9]+)%(?:, ([0-9:]+) remaining)?")
+var batteryLine = regexp.MustCompile("^Battery ([0-9]+): ([^,]+), ([0-9]+)%(?:, ([0-9:]+) (?:remaining|until charged))?")
 var playLine = regexp.MustCompile("^play #([0-9]+) \\(([^)]+)\\): (.*?) *TAGS: \\[(.*)\\]")
 var hostLine = regexp.MustCompile("^([^ ]+):([0-9]+) +([^ ]+) +\\((.+):([0-9]+)\\)")
 var aptLine = regexp.MustCompile("^(Inst|Conf|Remv) (\\S+)(?: \\[([^]]+)\\])?(?: \\(([^()]+?) \\[([^]]+)\\]\\))?")
@@ -35,28 +35,80 @@ func deviceRows(name string) Parser {
 			}
 			switch name {
 			case "acpi":
-				m := batteryLine.FindStringSubmatch(s)
-				if m == nil {
-					return nil, errors.New("unsupported ACPI record")
+				head, body, ok := strings.Cut(s, ": ")
+				f := strings.Fields(head)
+				v := strings.Fields(body)
+				if !ok || len(f) != 2 || len(v) == 0 {
+					return nil, errors.New("invalid ACPI record")
 				}
-				row = map[string]any{"type": "Battery", "id": number(m[1], o.Raw), "state": m[2], "charge_percent": number(m[3], o.Raw)}
-				if m[4] != "" {
-					row["charge_remaining"] = m[4]
-					if !o.Raw {
-						total := 0
-						for j, part := range strings.Split(m[4], ":") {
-							if j >= 3 {
-								return nil, errors.New("invalid charge duration")
-							}
-							n, err := strconv.Atoi(part)
-							if err != nil {
-								return nil, err
-							}
-							row["charge_remaining_"+[]string{"hours", "minutes", "seconds"}[j]] = n
-							total = total*60 + n
-						}
-						row["charge_remaining_total_seconds"] = total
+				id := number(f[1], o.Raw)
+				same := row != nil && row["type"] == f[0] && row["id"] == id
+				if !same {
+					row = object{"type": f[0], "id": id}
+				}
+				switch f[0] {
+				case "Cooling":
+					row["messages"] = append(entries(row["messages"]), body)
+					if same {
+						continue
 					}
+				case "Adapter":
+					row["on-line"] = body == "on-line"
+				case "Thermal":
+					if len(v) < 4 {
+						return nil, errors.New("short thermal record")
+					}
+					temp := rate(v[len(v)-3], o.Raw)
+					unit := v[len(v)-1]
+					if v[0] == "trip" && len(v) >= 10 {
+						row["trip_points"] = append(entries(row["trip_points"]), object{"id": number(v[2], o.Raw), "switches_to_mode": v[6], "temperature": temp, "temperature_unit": unit})
+						if same {
+							continue
+						}
+					} else {
+						row["mode"] = strings.TrimSuffix(v[0], ",")
+						row["temperature"] = temp
+						row["temperature_unit"] = unit
+					}
+				case "Battery":
+					if v[0] == "design" && len(v) >= 11 {
+						row["design_capacity_"+strings.ToLower(strings.TrimSuffix(v[3], ","))] = number(v[2], o.Raw)
+						row["last_full_capacity"] = number(v[7], o.Raw)
+						row["last_full_capacity_percent"] = number(strings.TrimSuffix(v[10], "%"), o.Raw)
+						if same {
+							continue
+						}
+					} else {
+						m := batteryLine.FindStringSubmatch(s)
+						if m == nil {
+							return nil, errors.New("unsupported ACPI record")
+						}
+						row = map[string]any{"type": "Battery", "id": number(m[1], o.Raw), "state": m[2], "charge_percent": number(m[3], o.Raw)}
+						if m[4] != "" {
+							key := "charge_remaining"
+							if strings.HasSuffix(s, "until charged") {
+								key = "until_charged"
+							}
+							row[key] = m[4]
+							if !o.Raw {
+								total := 0
+								for j, part := range strings.Split(m[4], ":") {
+									if j >= 3 {
+										return nil, errors.New("invalid charge duration")
+									}
+									n, err := strconv.Atoi(part)
+									if err != nil {
+										return nil, err
+									}
+									row[key+"_"+[]string{"hours", "minutes", "seconds"}[j]] = n
+									total = total*60 + n
+								}
+								row[key+"_total_seconds"] = total
+							}
+						}
+					}
+				default:
+					return nil, errors.New("unknown ACPI device")
 				}
 			case "iw-scan":
 				if m := bssLine.FindStringSubmatch(s); m != nil {

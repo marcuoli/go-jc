@@ -55,6 +55,10 @@ func systemTable(name string) Parser {
 			}
 			row := map[string]any{}
 			if name == "ntpq" {
+				if len(f) > len(keys) && len(keys) > 0 {
+					n := len(f) - len(keys) + 1
+					f = append([]string{strings.Join(f[:n], "_")}, f[n:]...)
+				}
 				state := " "
 				if strings.ContainsAny(f[0][:1], "*+#ox-.") {
 					state = f[0][:1]
@@ -63,7 +67,7 @@ func systemTable(name string) Parser {
 				if o.Raw {
 					row["s"] = state
 				} else {
-					row["state"] = state
+					row["state"] = nullable(strings.TrimSpace(state))
 				}
 			}
 			if len(f) != len(keys) {
@@ -72,7 +76,22 @@ func systemTable(name string) Parser {
 			for j, k := range keys {
 				switch {
 				case name == "ntpq" && j >= 2:
-					row[k] = decimal(f[j], o.Raw)
+					v := f[j]
+					row[k] = decimal(v, o.Raw)
+					if !o.Raw {
+						if j >= 7 {
+							row[k] = rate(v, false)
+						}
+						if k == "when" || k == "poll" {
+							if v == "-" || v == "INF" {
+								row[k] = nil
+							} else if mult := map[byte]int64{'y': 31557600, 'm': 60, 'h': 3600, 'd': 86400, 's': 1}[v[len(v)-1]]; mult != 0 {
+								if n, ok := number(v[:len(v)-1], false).(int64); ok {
+									row[k] = n * mult
+								}
+							}
+						}
+					}
 				case k == "job" && name == "systemctl-lj":
 					row[k] = number(f[j], o.Raw)
 				default:

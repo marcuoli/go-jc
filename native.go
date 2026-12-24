@@ -47,7 +47,7 @@ var native = map[string]Parser{
 	"jobs": records("jobs"), "typeset": records("typeset"), "brew-search": records("brew-search"),
 	"crontab": cron(false), "crontab-u": cron(true), "m3u": playlist,
 	"ip-route": records("ip-route"), "find": records("find"), "os-prober": records("os-prober"),
-	"apt-cache-show": readBlocks("apt-cache-show"), "pip-show": readBlocks("pip-show"),
+	"apt-cache-show": readBlocks("apt-cache-show"), "pip-show": pipShow,
 	"ssh-conf": sshConfig(false), "sshd-conf": sshConfig(true), "timestamp": timestamp,
 	"shadow": records("shadow"), "gshadow": records("gshadow"), "pgpass": records("pgpass"),
 	"known-hosts": records("known-hosts"), "authorized-keys": records("authorized-keys"),
