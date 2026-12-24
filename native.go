@@ -36,7 +36,7 @@ var native = map[string]Parser{
 	"needrestart": adminFields("needrestart"), "nsd-control": adminFields("nsd-control"),
 	"postconf": records("postconf"), "php-fpm": adminFields("php-fpm"), "dpkg-l": records("dpkg-l"),
 	"net-localgroup": accounts("net-localgroup"), "net-user": accounts("net-user"),
-	"zpool-iostat": pools(false), "zpool-status": pools(true), "ics": adminFields("ics"), "mdadm": parseRAID,
+	"zpool-iostat": pools(false), "zpool-status": pools(true), "ics": parseCalendar, "mdadm": parseRAID,
 	"dmidecode": dmi, "dir": windowsDir, "pci-ids": pciIDs, "netrc": netrc, "jwt": parseJWT, "datetime-iso": isoDate, "url": parseURL,
 	"pkg-index-apk": readBlocks("pkg-index-apk"), "pkg-index-deb": readBlocks("pkg-index-deb"), "git-diff": records("git-diff"), "hash": records("hash"),
 	"nfsiostat": table("nfsiostat"),
@@ -58,11 +58,11 @@ var native = map[string]Parser{
 	"xml": parseXML, "toml": parseTOML, "semver": parseVersion, "email-address": parseEmail, "path": parsePath, "path-list": parsePaths,
 	"arp": parseARP, "route": parseRoute, "blkid": parseBlkid,
 	"lsof": storageRows("lsof"), "lsattr": storageRows("lsattr"), "swapon": storageRows("swapon"), "fstab": config("fstab"), "mount": parseMount, "resolve-conf": config("resolve-conf"), "hashsum": config("hashsum"),
-	"ini": config("ini"), "ini-dup": config("ini-dup"), "kv-dup": config("kv-dup"), "lsb-release": config("lsb-release"),
+	"ini": config("ini"), "ini-dup": config("ini-dup"), "kv-dup": config("ini-dup"), "lsb-release": config("lsb-release"),
 	"tnsnames": parseTNS,
 	"free":     parseFree, "yaml": parseYAML,
 	"hosts": lines("hosts"), "os-release": lines("os-release"), "env": lines("env"),
-	"sysctl": parseSysctl, "kv": lines("kv"), "passwd": lines("passwd"), "group": lines("group"),
+	"sysctl": parseSysctl, "kv": config("ini"), "passwd": lines("passwd"), "group": lines("group"),
 	"csv": table("csv"), "csv-ih": table("csv-ih"), "tsv": table("tsv"), "tsv-ih": table("tsv-ih"),
 }
 
@@ -224,7 +224,7 @@ func lines(name string) Parser {
 				}
 			}
 		}
-		if name == "sysctl" || name == "kv" || name == "os-release" || name == "env" && o.Raw {
+		if name == "sysctl" || name == "os-release" || name == "env" && o.Raw {
 			return obj, nil
 		}
 		return rows, nil
@@ -266,6 +266,7 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 	default:
 		return fmt.Errorf("unsupported stream %q", name)
 	}
+	comma, trim := ',', false
 	if !options(opts).buffered {
 		// jc needs a second physical line to distinguish line endings. Replay
 		// the prefix through encoding/csv so quoted newlines stay in one record.
@@ -294,11 +295,32 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 			}
 			return err
 		}
-		r = io.MultiReader(&prefix, br)
+		header := bytes.TrimPrefix(prefix.Bytes(), []byte("\xef\xbb\xbf"))
+		comma, trim = csvDialect(header)
+		r = io.MultiReader(bytes.NewReader(header), br)
+	}
+	if options(opts).buffered {
+		br := bufio.NewReaderSize(r, 8192)
+		sample, _ := br.Peek(br.Size())
+		sample = bytes.TrimPrefix(sample, []byte("\xef\xbb\xbf"))
+		br.Discard(br.Buffered() - len(sample))
+		comma, trim = csvDialect(sample)
+		if bytes.ContainsRune(sample, '\r') && !bytes.ContainsRune(sample, '\n') {
+			data, err := io.ReadAll(br)
+			if err != nil {
+				return err
+			}
+			r = bytes.NewReader(bytes.ReplaceAll(data, []byte("\r"), []byte("\n")))
+		} else {
+			r = br
+		}
 	}
 	d := csv.NewReader(contextReader{ctx, r})
+	d.Comma = comma
+	d.TrimLeadingSpace = trim
 	if strings.HasPrefix(name, "tsv") {
 		d.Comma = '\t'
+		d.TrimLeadingSpace = false
 	}
 	// jc follows csv.DictReader for headers, but numbers every row
 	// independently in ignore-header mode.
@@ -343,4 +365,25 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 			return err
 		}
 	}
+}
+func csvDialect(sample []byte) (rune, bool) {
+	header, _, _ := strings.Cut(strings.TrimLeft(string(sample), "\r\n"), "\n")
+	header, _, _ = strings.Cut(header, "\r")
+	counts := map[rune]int{}
+	quoted := false
+	for _, c := range header {
+		if c == '"' {
+			quoted = !quoted
+		} else if !quoted {
+			counts[c]++
+		}
+	}
+	for _, sep := range []rune{',', '\t', '|', ';', ' '} {
+		if counts[sep] == 0 {
+			continue
+		}
+		s := string(sep)
+		return sep, sep != ' ' && sep != '\t' && (counts[sep] == strings.Count(header, s+" ") || strings.Contains(header, s+" \""))
+	}
+	return ',', false
 }

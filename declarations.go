@@ -7,7 +7,7 @@ import (
 )
 
 // Read quoted shell words without performing substitutions or executing input.
-func shellLiteral(s string) (string, string) {
+func shellLiteral(s string, raw bool) (string, string) {
 	var out strings.Builder
 	var quote byte
 	ansi := false
@@ -33,6 +33,12 @@ func shellLiteral(s string) (string, string) {
 			continue
 		}
 		if c == '\\' && len(s) > 0 {
+			if ansi && raw {
+				out.WriteByte(c)
+				out.WriteByte(s[0])
+				s = s[1:]
+				continue
+			}
 			if ansi {
 				if r, _, tail, err := strconv.UnquoteChar("\\"+s, '\''); err == nil {
 					out.WriteRune(r)
@@ -123,7 +129,7 @@ func declarations(ctx context.Context, b []byte, o Options) (any, error) {
 					assoc = true
 					row["type"] = "associative"
 				}
-				v, tail := shellLiteral(word)
+				v, tail := shellLiteral(word, o.Raw)
 				if assoc {
 					dict[k] = convert(v)
 				} else {
@@ -132,7 +138,7 @@ func declarations(ctx context.Context, b []byte, o Options) (any, error) {
 				s = strings.TrimLeft(tail, " \t")
 			}
 			for !assoc && s != "" && !strings.HasPrefix(s, ")") {
-				v, tail := shellLiteral(s)
+				v, tail := shellLiteral(s, o.Raw)
 				if tail == s {
 					break
 				}
@@ -145,7 +151,7 @@ func declarations(ctx context.Context, b []byte, o Options) (any, error) {
 			}
 			_, s, _ = strings.Cut(s, "\n")
 		} else {
-			v, tail := shellLiteral(value)
+			v, tail := shellLiteral(value, o.Raw)
 			row["value"] = convert(v)
 			_, s, _ = strings.Cut(tail, "\n")
 		}

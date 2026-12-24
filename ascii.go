@@ -27,9 +27,9 @@ func asciiRows(ctx context.Context, input string, multi, raw bool) (any, error) 
 						keys[i] += " " + cells[i]
 					}
 				}
-				keys[i] = strings.TrimSpace(keys[i])
+				keys[i] = strings.ReplaceAll(strings.TrimSpace(keys[i]), " ", "_")
 				if !raw {
-					keys[i] = strings.ReplaceAll(strings.ToLower(keys[i]), " ", "_")
+					keys[i] = strings.ToLower(keys[i])
 				}
 			}
 			return

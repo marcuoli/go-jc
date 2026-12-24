@@ -3,6 +3,7 @@ package jc
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -42,7 +43,7 @@ func nmValue(row object, k, v string, raw bool) {
 		var data any
 		decoder := json.NewDecoder(strings.NewReader(v))
 		decoder.UseNumber()
-		if !raw && json.Valid([]byte(v)) && decoder.Decode(&data) == nil {
+		if json.Valid([]byte(v)) && decoder.Decode(&data) == nil {
 			row[k] = data
 		} else {
 			row[k] = v
@@ -56,6 +57,9 @@ func parseNM(ctx context.Context, b []byte, o Options) (any, error) {
 	lines := strings.Split(strings.TrimRight(string(b), "\r\n"), "\n")
 	var row object
 	header := lines[0]
+	if strings.Contains(header, ": connected to ") {
+		return nil, fmt.Errorf("use the device, connection, or general subcommand in nmcli")
+	}
 	detail := strings.Contains(header, ":")
 	positions := nmSpace.FindAllStringIndex(header, -1)
 	for i := 0; i < len(lines); i++ {

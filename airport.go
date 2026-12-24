@@ -19,7 +19,7 @@ func airportScan(ctx context.Context, b []byte, o Options) (any, error) {
 		if m == nil {
 			continue
 		}
-		row := object{"ssid": strings.TrimSpace(m[1]), "bssid": m[2], "rssi": number(m[3], o.Raw), "channel": m[4], "ht": m[5], "cc": m[6], "security": m[7]}
+		row := object{"ssid": strings.TrimSpace(m[1]), "bssid": m[2], "rssi": number(m[3], o.Raw), "channel": m[4], "ht": m[5], "cc": m[6], "security": strings.TrimSpace(m[7])}
 		if !o.Raw {
 			row["ht"] = m[5] == "Y"
 			row["security"] = strings.Fields(m[7])

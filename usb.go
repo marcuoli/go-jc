@@ -2,6 +2,7 @@ package jc
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -11,6 +12,9 @@ var usbSpaces = regexp.MustCompile("  +")
 var usbPort = regexp.MustCompile("^Port (\\d+): +(\\S+) *(.*)$")
 
 func parseUSB(ctx context.Context, b []byte, o Options) (any, error) {
+	if strings.HasPrefix(strings.TrimSpace(string(b)), "/:") {
+		return nil, errors.New("only lsusb or lsusb -v are supported")
+	}
 	type level struct {
 		indent int
 		data   object

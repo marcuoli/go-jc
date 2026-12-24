@@ -64,6 +64,7 @@ func TestUpstreamPairs(t *testing.T) {
 	pattern := regexp.MustCompile("fixtures/[^'\"\\n]+[.]out")
 	discovered, matched, checked := 0, 0, 0
 	claimed := map[string]bool{}
+	var rawCases [][2]string
 	parsers := append(jc.Catalog(), jc.ParserInfo{Name: "airport", Argument: "--airport"}, jc.ParserInfo{Name: "airport_s", Argument: "--airport-s"})
 	for _, p := range parsers {
 		if p.Streaming {
@@ -111,6 +112,7 @@ func TestUpstreamPairs(t *testing.T) {
 				continue
 			}
 			claimed[path] = true
+			rawCases = append(rawCases, [2]string{p.Name, path})
 			discovered++
 			t.Run(name+"/"+path, func(t *testing.T) {
 				checked++
@@ -163,6 +165,9 @@ func TestUpstreamPairs(t *testing.T) {
 				matched++
 			})
 		}
+	}
+	if os.Getenv("JC_REFERENCE_PYTHON") != "" {
+		t.Run("raw", func(t *testing.T) { compareBuffered(t, file, z, base, rawCases, true) })
 	}
 	t.Logf("matched %d of %d upstream pairs screened", matched, checked)
 	if len(claimed) != 1265 {

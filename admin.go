@@ -12,9 +12,15 @@ import (
 )
 
 func propertyList(_ context.Context, b []byte, _ Options) (any, error) {
+	if err := checkPlist(b); err != nil {
+		return nil, err
+	}
 	var v any
 	_, err := plist.Unmarshal(b, &v)
-	return v, err
+	if err != nil {
+		return nil, err
+	}
+	return plistData(v), nil
 }
 
 func fieldKey(k string) string {
@@ -54,6 +60,10 @@ func adminFields(name string) Parser {
 				}
 				if k, v, ok := strings.Cut(text, ":"); ok {
 					k = strings.TrimSpace(k)
+					if o.Raw && (k == "ratelimit" || k == "verbosity") {
+						row[k] = v
+						continue
+					}
 					v = strings.Trim(strings.TrimSpace(v), "\"")
 					if k == "zone" {
 						row = object{}
@@ -110,9 +120,9 @@ func adminFields(name string) Parser {
 						key = rename[key]
 					}
 				}
-				if key == "container" {
+				if key == "container" || key == "needrestart_cont" {
 					row[key] = v
-					key = "container_list"
+					key += "_list"
 				}
 				if multiple {
 					list, _ := row[key].([]string)
@@ -122,19 +132,6 @@ func adminFields(name string) Parser {
 				} else {
 					row[key] = v
 				}
-			case "ics":
-				if key == "begin" && v != "VCALENDAR" {
-					row = map[string]any{"type": v}
-					items = append(items, row)
-					continue
-				}
-				if key == "end" {
-					row = root
-					continue
-				}
-				if row["type"] != nil {
-					row[key] = v
-				}
 			default:
 				return nil, fmt.Errorf("unsupported %s field on line %d", name, i+1)
 			}
@@ -142,7 +139,7 @@ func adminFields(name string) Parser {
 		switch name {
 		case "update-alt-q":
 			root["alternatives"] = items
-		case "php-fpm", "ics":
+		case "php-fpm":
 			return items, nil
 		case "nsd-control":
 			if len(root) > 0 {
@@ -238,16 +235,16 @@ func accounts(name string) Parser {
 							if ts, e := time.Parse("1/2/2006 3:04:05 PM", pair[1]); e == nil {
 								row[key] = ts.Format("2006-01-02T15:04:05")
 							}
-							if strings.HasSuffix(key, "_memberships") {
-								groups := []string{}
-								for _, g := range strings.Split(pair[1], "*") {
-									g = strings.TrimSpace(g)
-									if g != "" && g != "None" {
-										groups = append(groups, g)
-									}
+						}
+						if strings.HasSuffix(key, "_memberships") {
+							groups := []string{}
+							for _, g := range strings.Split(pair[1], "*") {
+								g = strings.TrimSpace(g)
+								if g != "" && g != "None" {
+									groups = append(groups, g)
 								}
-								row[key] = groups
 							}
+							row[key] = groups
 						}
 					}
 				}
@@ -278,7 +275,7 @@ func subtitles(ctx context.Context, b []byte, o Options) (any, error) {
 		row := map[string]any{"index": number(f[0], o.Raw), "content": f[2]}
 		start, end, _ := strings.Cut(f[1], " --> ")
 		for key, value := range map[string]string{"start": start, "end": end} {
-			parts := strings.Split(strings.ReplaceAll(value, ",", ":"), ":")
+			parts := strings.Split(strings.NewReplacer(",", ":", ".", ":").Replace(value), ":")
 			if len(parts) != 4 {
 				return nil, errors.New("invalid subtitle timestamp")
 			}

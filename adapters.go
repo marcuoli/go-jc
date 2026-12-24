@@ -157,12 +157,22 @@ func adaptResult(name string, data any, opts Options, input []byte) any {
 					row[k] = values[0]
 				}
 			}
+			if s, ok := row["context"].(string); ok {
+				row["context"] = procFields("_user _role _type _level", strings.SplitN(s, ":", 4), true)
+			}
 			if row["context"] == nil {
 				delete(row, "context")
 			}
 		}
 	case "w":
 		if users, ok := row["users"].([]any); ok {
+			if raw && strings.Contains(string(input), "FROM") {
+				for _, v := range users {
+					if user := obj(v); user != nil && user["from"] == nil {
+						user["from"] = "-"
+					}
+				}
+			}
 			return users
 		}
 	case "proc":

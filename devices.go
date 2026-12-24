@@ -79,6 +79,7 @@ func deviceRows(name string) Parser {
 		category := ""
 		element := ""
 		deferred := false
+		verboseVolume := name == "veracrypt" && strings.HasPrefix(strings.TrimSpace(string(b)), "Slot: ")
 		for _, line := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -180,6 +181,9 @@ func deviceRows(name string) Parser {
 					k = fieldKey(strings.NewReplacer("*", "", "(", "", ")", "", ",", "").Replace(k))
 					if v == "" {
 						category = k + "_"
+						if o.Raw {
+							row[category+k] = ""
+						}
 						continue
 					}
 					if !sub {
@@ -267,6 +271,21 @@ func deviceRows(name string) Parser {
 					}
 				}
 			case "veracrypt":
+				if key, v, ok := strings.Cut(s, ": "); ok && verboseVolume && (key == "Slot" || row != nil && row["slot"] != nil && raidNumber(key, false) == nil) {
+					if key == "Slot" {
+						row = object{"slot": number(v, false)}
+						rows = append(rows, row)
+						continue
+					}
+					if key == "Volume Format Version" {
+						row["format_version"] = number(v, false)
+						continue
+					}
+					if field := map[string]string{"Volume": "path", "Virtual Device": "device", "Mount Directory": "mountpoint", "Size": "size", "Type": "type", "Read-Only": "readonly", "Hidden Volume Protected": "hidden_protected", "Encryption Algorithm": "encryption_algo", "Primary Key Size": "pk_size", "Secondary Key Size (XTS Mode)": "sk_size", "Block Size": "block_size", "Mode of Operation": "mode", "PKCS-5 PRF": "prf", "Embedded Backup Header": "backup_header"}[key]; field != "" {
+						row[field] = v
+					}
+					continue
+				}
 				f := strings.Fields(s)
 				if len(f) < 4 || raidNumber(strings.TrimSuffix(f[0], ":"), false) == nil {
 					continue
@@ -284,7 +303,7 @@ func deviceRows(name string) Parser {
 				if len(strings.Fields(m[5])) < 3 {
 					delete(row, "login_time")
 				}
-				if m[6] != "" {
+				if m[6] != "" || o.Raw && strings.HasSuffix(strings.TrimSuffix(line, "\r"), " ") {
 					row["details"] = m[6]
 				}
 				if !o.Raw {
@@ -320,7 +339,10 @@ func deviceRows(name string) Parser {
 				if m == nil {
 					return nil, errors.New("invalid extension version")
 				}
-				row = map[string]any{"category": category, "enabled": f[0], "active": f[1], "team_id": nullable(strings.TrimPrefix(f[2], "-")), "bundle_id": m[1], "version": m[2], "build": m[3], "name": f[4], "state": strings.Trim(f[5], "[]")}
+				row = map[string]any{"category": category, "enabled": f[0], "active": f[1], "team_id": f[2], "bundle_id": m[1], "version": m[2], "build": m[3], "name": f[4], "state": strings.Trim(f[5], "[]")}
+				if !o.Raw {
+					row["team_id"] = nullable(strings.TrimPrefix(f[2], "-"))
+				}
 				if !o.Raw {
 					row["enabled"] = f[0] == "*"
 					row["active"] = f[1] == "*"
@@ -332,7 +354,11 @@ func deviceRows(name string) Parser {
 				}
 				if deferred && strings.HasPrefix(line, " ") {
 					for _, pkg := range strings.Fields(line) {
-						rows = append(rows, object{"package": pkg, "operation": "defer", "proposed_pkg_ver": nil, "existing_pkg_ver": nil, "origins": []string{}, "architecture": nil, "broken": nil})
+						operation := "defer"
+						if o.Raw {
+							operation = "Deferred"
+						}
+						rows = append(rows, object{"package": pkg, "operation": operation, "proposed_pkg_ver": nil, "existing_pkg_ver": nil, "origins": []string{}, "architecture": nil, "broken": nil})
 					}
 					continue
 				}
@@ -355,7 +381,7 @@ func deviceRows(name string) Parser {
 			}
 			rows = append(rows, row)
 		}
-		if name == "iw-scan" {
+		if name == "iw-scan" && !o.Raw {
 			for _, item := range rows {
 				for k, v := range obj(item) {
 					if v == "" {

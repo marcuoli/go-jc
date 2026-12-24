@@ -62,6 +62,9 @@ func readBlocks(name string) Parser {
 					if key == "description_en" {
 						key = "description"
 					}
+					if o.Raw && key != "description" {
+						v = strings.ReplaceAll(v, ",  ", ", ")
+					}
 					row[key] = v
 					if !o.Raw {
 						switch key {
@@ -141,6 +144,9 @@ func colonFields(line string) []string {
 		default:
 			value.WriteRune(ch)
 		}
+	}
+	if escaped {
+		value.WriteByte('\\')
 	}
 	return append(fields, value.String())
 }

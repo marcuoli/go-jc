@@ -35,7 +35,11 @@ func TestReferenceStreams(t *testing.T) {
 			continue
 		}
 		name := strings.TrimPrefix(p.Argument, "--")
-		source, err := fs.ReadFile(z, base+"test_"+p.Name+".py")
+		module := p.Name
+		if strings.HasPrefix(name, "csv") || strings.HasPrefix(name, "tsv") {
+			module = "csv_s"
+		}
+		source, err := fs.ReadFile(z, base+"test_"+module+".py")
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -43,6 +47,26 @@ func TestReferenceStreams(t *testing.T) {
 			t.Fatal(err)
 		}
 		paths := pattern.FindAllString(string(source), -1)
+		if module == "csv_s" || module == "clf_s" {
+			pattern := regexp.MustCompile("fixtures/[^'\"\\n]+[.](?:csv|tsv|log)")
+			for _, file := range pattern.FindAllString(string(source), -1) {
+				switch name {
+				case "csv-ih-s":
+					if !strings.Contains(file, "/csv_ih-") {
+						continue
+					}
+				case "tsv-ih-s":
+					if !strings.Contains(file, "/tsv_ih-") {
+						continue
+					}
+				case "tsv-s":
+					if !strings.HasSuffix(file, ".tsv") || strings.Contains(file, "/tsv_ih-") {
+						continue
+					}
+				}
+				paths = append(paths, file)
+			}
+		}
 		if name == "mbox-s" {
 			paths = nil
 			for _, entry := range z.File {
@@ -136,7 +160,7 @@ print(json.dumps({k:[parse(v,r,recover) for recover in (False,True) for r in (Fa
 			}
 		})
 	}
-	if parsers != 16 || captures != 282 {
-		t.Errorf("expected 16 stream parsers and 282 captures, found %d and %d", parsers, captures)
+	if parsers != 21 || captures != 313 {
+		t.Errorf("expected 21 stream parsers and 313 captures, found %d and %d", parsers, captures)
 	}
 }

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-var dmiHeader = regexp.MustCompile("^Handle ([^,]+), DMI type ([0-9]+), ([0-9]+) bytes")
+var dmiHeader = regexp.MustCompile("^Handle (0x[0-9a-fA-F]{4}), DMI type ([0-9]{1,3}), ([0-9]{1,3}) bytes")
 
 func dmi(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
@@ -33,6 +33,9 @@ func dmi(ctx context.Context, b []byte, o Options) (any, error) {
 			rows = append(rows, row)
 			key = ""
 			continue
+		}
+		if strings.HasPrefix(line, "Handle ") && strings.HasSuffix(text, "bytes") {
+			return nil, errors.New("invalid DMI handle")
 		}
 		if !strings.HasPrefix(line, "\t") && (quiet || row != nil && row["description"] != nil) {
 			counts = map[string]int{}
@@ -72,21 +75,23 @@ func dmi(ctx context.Context, b []byte, o Options) (any, error) {
 		}
 	}
 	for _, v := range rows {
-		if len(obj(obj(v)["values"])) == 0 {
+		if !o.Raw && len(obj(obj(v)["values"])) == 0 {
 			obj(v)["values"] = nil
 		}
 	}
 	return rows, nil
 }
 func pciIDs(ctx context.Context, b []byte, _ Options) (any, error) {
-	vendors := map[string]any{}
+	vendors, classes := object{}, object{}
+	inClasses := false
 	var vendor, device map[string]any
 	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if strings.HasPrefix(line, "C ") {
-			break
+			inClasses = true
+			line = line[2:]
 		}
 		if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
 			continue
@@ -96,25 +101,45 @@ func pciIDs(ctx context.Context, b []byte, _ Options) (any, error) {
 			return nil, errors.New("invalid PCI entry")
 		}
 		key := "_" + fields[0]
+		label := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), fields[0]))
 		switch {
 		case strings.HasPrefix(line, "\t\t"):
+			if inClasses && device != nil {
+				device[key] = label
+				continue
+			}
 			if device == nil || len(fields) < 3 {
 				return nil, errors.New("missing PCI device")
 			}
-			device[key+"_"+fields[1]] = strings.Join(fields[2:], " ")
+			if device[key] == nil {
+				device[key] = object{}
+			}
+			obj(device[key])["_"+fields[1]] = object{"subsystem_name": strings.TrimSpace(strings.TrimPrefix(label, fields[1]))}
 		case strings.HasPrefix(line, "\t"):
 			if vendor == nil {
 				return nil, errors.New("missing PCI vendor")
 			}
-			device = map[string]any{"device_name": strings.Join(fields[1:], " ")}
+			device = map[string]any{"device_name": label}
+			if inClasses {
+				device = object{"subclass_name": label}
+			}
 			vendor[key] = device
 		default:
-			vendor = map[string]any{"vendor_name": strings.Join(fields[1:], " ")}
-			vendors[key] = vendor
+			vendor = map[string]any{"vendor_name": label}
+			if inClasses {
+				vendor = object{"class_name": label}
+				classes[key] = vendor
+			} else {
+				vendors[key] = vendor
+			}
 			device = nil
 		}
 	}
-	return map[string]any{"vendors": vendors}, nil
+	result := object{"vendors": vendors}
+	if len(classes) > 0 {
+		result["classes"] = classes
+	}
+	return result, nil
 }
 
 var dirRow = regexp.MustCompile("^([0-9/.-]+) +([0-9:]+(?: [AP]M)?) +([0-9,]+|<DIR>|<JUNCTION>|<SYMLINKD?>) +(.+)$")
@@ -141,6 +166,9 @@ func windowsDir(ctx context.Context, b []byte, o Options) (any, error) {
 				row["filename"] = m[4][:j]
 				row["link_to"] = m[4][j+2 : len(m[4])-1]
 			}
+		}
+		if m[3] == "<DIR>" {
+			row["size"] = nil
 		}
 		if !o.Raw {
 			row["size"] = number(strings.ReplaceAll(m[3], ",", ""), false)
