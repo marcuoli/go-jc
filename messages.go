@@ -23,7 +23,7 @@ func streamMessages(ctx context.Context, name string, r io.Reader, o Options, em
 	parse := func(block string, raw bool) (any, error) { return commitRecord(block, o) }
 	if name == "mbox-s" {
 		prefix = "From "
-		parse = mailRecord
+		parse = func(block string, raw bool) (any, error) { return mailRecord(block, raw, o.Location) }
 	}
 	scanner := bufio.NewScanner(contextReader{ctx, r})
 	scanner.Buffer(nil, 16<<20)
@@ -44,7 +44,7 @@ func streamMessages(ctx context.Context, name string, r io.Reader, o Options, em
 			return err
 		}
 		line := scanner.Text()
-		if strings.HasPrefix(line, prefix) || name == "git-log-s" && gitOne.MatchString(line) {
+		if strings.HasPrefix(line, prefix) && (name != "mbox-s" || envelopeTime.MatchString(line)) || name == "git-log-s" && gitOne.MatchString(line) {
 			if err := flush(); err != nil {
 				return err
 			}
@@ -206,17 +206,24 @@ func commitRecord(block string, o Options) (any, error) {
 	return row, nil
 }
 
-func mailRecord(block string, raw bool) (any, error) {
+var envelopeTime = regexp.MustCompile(" [A-Za-z]{3} [A-Za-z]{3} +[0-9]{1,2} [0-9]{1,2}:[0-9]{2}:[0-9]{2} ")
+
+func mailRecord(block string, raw bool, loc *time.Location) (any, error) {
 	envelope, rest, _ := strings.Cut(block, "\n")
-	sender, date, ok := strings.Cut(strings.TrimPrefix(envelope, "From "), " ")
-	if !ok {
+	pos := envelopeTime.FindStringIndex(envelope)
+	if pos == nil || pos[0] < 5 {
 		return nil, errors.New("malformed mail envelope")
 	}
+	sender, date := strings.TrimSpace(envelope[5:pos[0]]), envelope[pos[0]+1:]
 	head, body, _ := strings.Cut(rest, "\n\n")
+	if strings.HasSuffix(body, "\n\n") {
+		body = strings.TrimSuffix(body, "\n")
+	}
 	headers := []map[string]string{}
 	for _, line := range strings.Split(head, "\n") {
 		if len(headers) > 0 && (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")) {
-			headers[len(headers)-1]["value"] += " " + strings.TrimSpace(line)
+			h := headers[len(headers)-1]
+			h["value"] = strings.TrimSpace(h["value"] + " " + strings.TrimSpace(line))
 			continue
 		}
 		k, v, ok := strings.Cut(line, ":")
@@ -226,27 +233,35 @@ func mailRecord(block string, raw bool) (any, error) {
 		headers = append(headers, map[string]string{"name": strings.ToLower(k), "value": strings.TrimSpace(v)})
 	}
 	row := map[string]any{"envelope": envelope, "envelope_sender": sender, "envelope_date": date, "headers": headers, "body": body, "from": nil, "to": nil, "subject": nil, "date": nil, "message_id": nil}
+	if sender == "-" {
+		row["envelope_sender"] = nil
+	}
 	for _, h := range headers {
 		key := strings.ReplaceAll(h["name"], "-", "_")
 		switch key {
 		case "subject", "from", "to", "date", "message_id":
-			row[key] = h["value"]
+			if row[key] == nil {
+				row[key] = h["value"]
+			}
 		}
 	}
 	if !raw {
 		row["envelope_date_epoch"] = nil
 		row["envelope_date_epoch_utc"] = nil
 		row["date_epoch_utc"] = nil
-		if ts, err := time.ParseInLocation(time.ANSIC, date, time.Local); err == nil {
+		if ts, err := time.ParseInLocation(time.ANSIC, date, loc); err == nil {
 			row["envelope_date_epoch"] = ts.Unix()
+		} else if ts, err := time.Parse(time.UnixDate, date); err == nil {
+			row["envelope_date_epoch_utc"] = ts.Unix()
 		}
 		if s, ok := row["date"].(string); ok {
-			if ts, err := mail.ParseDate(s); err == nil {
+			if ts, err := mail.ParseDate(s); err == nil && !strings.HasSuffix(s, ".") {
 				row["date_epoch_utc"] = ts.Unix()
 			}
 		}
 		var decoder mime.WordDecoder
 		for _, k := range []string{"subject", "from", "to"} {
+			row[k+"_decoded"] = nil
 			if s, ok := row[k].(string); ok {
 				decoded, err := decoder.DecodeHeader(s)
 				if err == nil {

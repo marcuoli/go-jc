@@ -1,6 +1,9 @@
 package jc
 
 import (
+	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"regexp"
 	"strconv"
 	"strings"
@@ -119,48 +122,131 @@ func mixer(rows []any, raw bool) any {
 var screenPattern = regexp.MustCompile("Screen ([0-9]+): minimum ([0-9]+) x ([0-9]+), current ([0-9]+) x ([0-9]+), maximum ([0-9]+) x ([0-9]+)")
 var geometry = regexp.MustCompile("([0-9]+)x([0-9]+)([+-][0-9]+)([+-][0-9]+)")
 
-func display(rows []any, input []byte) any {
-	header := screenPattern.FindSubmatch(input)
-	if header == nil {
-		return rows
-	}
-	screen := object{}
-	for i, k := range strings.Fields("screen_number minimum_width minimum_height current_width current_height maximum_width maximum_height") {
-		screen[k] = number(string(header[i+1]), false)
-	}
-	devices := []any{}
-	for _, item := range rows {
-		r := obj(item)
-		out := obj(r["output"])
-		if out == nil {
+var dimensions = regexp.MustCompile("([0-9]+)mm x ([0-9]+)mm")
+var displayMode = regexp.MustCompile("^([0-9]+)x([0-9]+)(i?)$")
+
+func display(ctx context.Context, b []byte, o Options) (any, error) {
+	screens := []any{}
+	var screen, device, props object
+	property := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s := strings.TrimSpace(line)
+		if s == "" {
 			continue
 		}
-		device := object{"props": object{}, "is_connected": out["status"] == "connected", "is_primary": out["primary"] == true, "device_name": out["name"], "rotation": "normal", "reflection": "normal", "dimension_width": out["width_mm"], "dimension_height": out["height_mm"]}
-		if out["width_mm"] == nil {
-			delete(device, "dimension_width")
-			delete(device, "dimension_height")
-		}
-		if m := geometry.FindStringSubmatch(asText(out["geometry"])); m != nil {
-			for i, k := range strings.Fields("resolution_width resolution_height offset_width offset_height") {
-				device[k] = number(m[i+1], false)
+		if header := screenPattern.FindStringSubmatch(s); header != nil {
+			screen = object{"devices": []any{}}
+			for i, k := range strings.Fields("screen_number minimum_width minimum_height current_width current_height maximum_width maximum_height") {
+				screen[k] = number(header[i+1], false)
 			}
+			screens = append(screens, screen)
+			device = nil
+			continue
 		}
-		modes := []any{}
-		for _, mode := range entries(r["modes"]) {
-			m := obj(mode)
-			w, h, _ := strings.Cut(asText(m["mode"]), "x")
-			frequencies := []any{}
-			for _, v := range entries(m["rates"]) {
-				s := asText(v)
-				frequencies = append(frequencies, object{"frequency": rate(strings.TrimRight(s, "*+"), false), "is_current": strings.Contains(s, "*"), "is_preferred": strings.Contains(s, "+")})
+		if screen == nil {
+			continue
+		}
+		f := strings.Fields(s)
+		if len(f) > 1 && (f[1] == "connected" || f[1] == "disconnected") {
+			props = object{}
+			property = ""
+			device = object{"props": props, "is_connected": f[1] == "connected", "is_primary": len(f) > 2 && f[2] == "primary", "device_name": f[0], "rotation": "normal", "reflection": "normal", "resolution_modes": []any{}}
+			prefix, _, _ := strings.Cut(s, "(")
+			if m := geometry.FindStringSubmatch(prefix); m != nil {
+				for i, k := range strings.Fields("resolution_width resolution_height offset_width offset_height") {
+					device[k] = number(m[i+1], false)
+				}
 			}
-			modes = append(modes, object{"resolution_width": number(w, false), "resolution_height": number(h, false), "is_high_resolution": false, "frequencies": frequencies})
+			for _, v := range strings.Fields(prefix) {
+				switch v {
+				case "left", "right", "inverted":
+					device["rotation"] = v
+				case "x", "y":
+					device["reflection"] = v
+				}
+			}
+			if m := dimensions.FindStringSubmatch(s); m != nil {
+				device["dimension_width"] = number(m[1], false)
+				device["dimension_height"] = number(m[2], false)
+			}
+			screen["devices"] = append(entries(screen["devices"]), device)
+			continue
 		}
-		device["resolution_modes"] = modes
-		devices = append(devices, device)
+		if device == nil {
+			continue
+		}
+		if strings.HasPrefix(line, "\t") {
+			v := strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "\t\t") {
+				k, val, ok := strings.Cut(strings.TrimLeft(line, "\t"), ":")
+				if !ok {
+					continue
+				}
+				property = k
+				props[k] = []any{}
+				v = strings.TrimPrefix(val, " ")
+			}
+			if v != "" && property != "" {
+				props[property] = append(entries(props[property]), v)
+			}
+			continue
+		}
+		m := displayMode.FindStringSubmatch(f[0])
+		if m == nil {
+			continue
+		}
+		freq := []any{}
+		for _, val := range f[1:] {
+			if val == "+" && len(freq) > 0 {
+				obj(freq[len(freq)-1])["is_preferred"] = true
+				continue
+			}
+			n := rate(strings.TrimSuffix(strings.TrimRight(val, "*+"), "MHz"), false)
+			if n == nil {
+				continue
+			}
+			freq = append(freq, object{"frequency": n, "is_current": strings.Contains(val, "*"), "is_preferred": strings.Contains(val, "+")})
+		}
+		device["resolution_modes"] = append(entries(device["resolution_modes"]), object{"resolution_width": number(m[1], false), "resolution_height": number(m[2], false), "is_high_resolution": m[3] == "i", "frequencies": freq})
 	}
-	screen["devices"] = devices
-	return object{"screens": []any{screen}}
+	for _, scr := range screens {
+		for _, dev := range entries(obj(scr)["devices"]) {
+			p := obj(obj(dev)["props"])
+			var block strings.Builder
+			for _, part := range entries(p["EDID"]) {
+				block.WriteString(part.(string))
+				if block.Len() >= 256 {
+					break
+				}
+			}
+			if block.Len() < 256 {
+				continue
+			}
+			data, err := hex.DecodeString(block.String()[:256])
+			if err != nil || string(data[:8]) != "\x00\xff\xff\xff\xff\xff\xff\x00" {
+				continue
+			}
+			var sum byte
+			for _, v := range data {
+				sum += v
+			}
+			if sum != 0 {
+				continue
+			}
+			model := object{"name": "Generic", "product_id": strconv.Itoa(int(binary.LittleEndian.Uint16(data[10:]))), "serial_number": strconv.FormatUint(uint64(binary.LittleEndian.Uint32(data[12:])), 10)}
+			// The base EDID block has four 18-byte descriptors.
+			for i := 54; i < 126; i += 18 {
+				if data[i] == 0 && data[i+1] == 0 && data[i+3] == 0xfc {
+					model["name"] = strings.Trim(string(data[i+5:i+18]), " \n\x00")
+				}
+			}
+			p["EdidModel"] = model
+		}
+	}
+	return object{"screens": screens}, nil
 }
 
 var zipSummary = regexp.MustCompile("([0-9]+) files?, ([0-9]+) bytes uncompressed, ([0-9]+) bytes compressed: +([-0-9.]+)%")

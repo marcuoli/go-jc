@@ -327,6 +327,8 @@ func disks(ctx context.Context, b []byte, o Options) (any, error) {
 	return rows, nil
 }
 
+var bluetoothAddress = regexp.MustCompile("^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
 func simpleOutput(name string) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
 		rows := []any{}
@@ -392,20 +394,66 @@ func simpleOutput(name string) Parser {
 					row["duration"] = strings.Trim(f[9], "()")
 				}
 			case "bluetoothctl":
-				if f[0] != "Device" || len(f) < 2 {
-					return nil, invalid
+				if f[0] != "Device" && f[0] != "Controller" {
+					if len(rows) == 0 {
+						continue
+					}
+					dev := obj(rows[len(rows)-1])
+					k, v, ok := strings.Cut(text, ":")
+					if !ok {
+						continue
+					}
+					v = strings.TrimSpace(v)
+					k = strings.ToLower(strings.ReplaceAll(k, " ", "_"))
+					switch k {
+					case "uuid":
+						dev["uuids"] = append(entries(dev["uuids"]), v)
+						continue
+					case "legacypairing", "cablepairing":
+						k = strings.TrimSuffix(k, "pairing") + "_pairing"
+					case "powerstate":
+						k = "power_state"
+					case "discoverabletimeout":
+						k = "discoverable_timeout"
+					case "rssi", "txpower", "battery_percentage":
+						if len(f) > 1 {
+							dev[k] = number(strings.Trim(f[len(f)-1], "()"), false)
+						}
+						continue
+					}
+					if _, known := dev[k]; known {
+						dev[k] = v
+					}
+					continue
 				}
-				for _, key := range strings.Fields("alias appearance class icon paired bonded trusted blocked connected legacy_pairing cable_pairing modalias") {
+				if len(f) < 2 || !bluetoothAddress.MatchString(f[1]) {
+					continue
+				}
+				title := strings.Join(f[2:], " ")
+				if title == "not available" {
+					continue
+				}
+				keys := "alias appearance class icon paired bonded trusted blocked connected legacy_pairing cable_pairing modalias"
+				if f[0] == "Controller" {
+					keys = "manufacturer version alias class powered power_state discoverable discoverable_timeout pairable modalias discovering"
+					row["is_default"] = strings.HasSuffix(title, "[default]")
+					title = strings.TrimSpace(strings.TrimSuffix(title, "[default]"))
+				} else {
+					row["rssi"] = 0
+					row["txpower"] = 0
+					row["battery_percentage"] = 0
+				}
+				for _, key := range strings.Fields(keys) {
 					row[key] = ""
 				}
 				row["address"] = f[1]
-				row["name"] = strings.Join(f[2:], " ")
-				row["is_public"] = false
-				row["is_random"] = false
-				row["rssi"] = 0
-				row["txpower"] = 0
-				row["battery_percentage"] = 0
-				row["uuids"] = []string{}
+				row["is_public"] = title == "(public)"
+				row["is_random"] = title == "(random)"
+				if title == "(public)" || title == "(random)" {
+					title = ""
+				}
+				row["name"] = title
+				row["uuids"] = []any{}
 			case "hciconfig":
 				if strings.HasPrefix(text, "hci") && len(f) >= 5 {
 					row = object{"device": strings.TrimSuffix(f[0], ":"), "type": f[2], "bus": f[4]}
@@ -423,12 +471,40 @@ func simpleOutput(name string) Parser {
 						}
 					} else if f[0] == "UP" || f[0] == "DOWN" {
 						dev["state"] = f
+					} else if f[0] == "RX" || f[0] == "TX" {
+						for _, item := range f[1:] {
+							if k, v, ok := strings.Cut(item, ":"); ok {
+								dev[strings.ToLower(f[0])+"_"+k] = number(v, o.Raw)
+							}
+						}
+					} else if k, v, ok := strings.Cut(text, ":"); ok {
+						k = strings.ReplaceAll(strings.ToLower(k), " ", "_")
+						v = strings.TrimSpace(v)
+						switch k {
+						case "features", "packet_type", "link_mode", "link_policy":
+							dev[k] = strings.Fields(v)
+						case "service_classes":
+							if v == "Unspecified" && !o.Raw {
+								dev[k] = nil
+							} else {
+								dev[k] = v
+							}
+						case "hci_version", "lmp_version":
+							a, b, _ := strings.Cut(v, "  ")
+							dev[k] = a
+							if label, n, ok := strings.Cut(strings.TrimSpace(b), ":"); ok {
+								dev[k[:4]+strings.ToLower(label)] = strings.TrimSpace(n)
+							}
+						default:
+							dev[k] = strings.Trim(v, "',")
+						}
 					}
 					continue
 				}
 			case "lspci":
-				k, v, ok := strings.Cut(text, ":\t")
-				if !ok {
+				k, v, ok := strings.Cut(text, ":")
+				v = strings.TrimSpace(v)
+				if !ok || !strings.HasSuffix(f[0], ":") {
 					if len(f[0]) < 2 {
 						return nil, invalid
 					}
@@ -455,7 +531,29 @@ func simpleOutput(name string) Parser {
 							}
 						}
 					}
-					result[fieldKey(k)] = v
+					key := fieldKey(k)
+					switch key {
+					case "class", "device", "vendor", "sdevice", "svendor":
+						id := v
+						if i := strings.LastIndex(v, " ["); i >= 0 && strings.HasSuffix(v, "]") {
+							id = v[i+2 : len(v)-1]
+						}
+						if n, err := strconv.ParseUint(id, 16, 16); len(id) == 4 && err == nil {
+							if id != v {
+								result[key] = strings.TrimSuffix(v, " ["+id+"]")
+							}
+							result[key+"_id"] = id
+							if !o.Raw {
+								result[key+"_id_int"] = n
+							}
+							continue
+						}
+					case "progif":
+						if n, err := strconv.ParseUint(v, 16, 8); err == nil && !o.Raw {
+							result[key+"_int"] = n
+						}
+					}
+					result[key] = v
 					continue
 				}
 			}

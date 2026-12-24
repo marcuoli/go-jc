@@ -14,9 +14,11 @@ import (
 	"time"
 )
 
+var flowSummary = regexp.MustCompile("conntrack v[^\\n]+ flow entries have been shown[.]\\r?\\n?")
+
 func conntrack(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
-	for i, s := range strings.Split(string(b), "\n") {
+	for i, s := range strings.Split(flowSummary.ReplaceAllString(string(b), ""), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -61,10 +63,13 @@ func conntrack(ctx context.Context, b []byte, o Options) (any, error) {
 				prefix = "reply_"
 			}
 			switch key {
-			case "src", "dst", "sport", "dport", "packets", "bytes":
+			case "src", "dst", "sport", "dport", "packets", "bytes", "type", "code", "id":
 				key = prefix + key
 			}
 			row[key] = number(v, o.Raw)
+		}
+		if row["reply_dst"] == nil || row["orig_dst"] == nil || row["orig_sport"] != nil && (row["reply_dport"] == nil || row["reply_sport"] == nil || row["orig_dport"] == nil) {
+			continue
 		}
 		row["status"] = status
 		rows = append(rows, row)

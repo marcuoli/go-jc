@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func fieldsWithDefaults(nulls, lists string) object {
@@ -240,6 +241,7 @@ func windowsInterfaces(ctx context.Context, b []byte, o Options) (any, error) {
 	root := fieldsWithDefaults("host_name primary_dns_suffix node_type ip_routing_enabled wins_proxy_enabled", "dns_suffix_search_list adapters extras")
 	row := root
 	var current object
+	continuation := ""
 	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -248,6 +250,11 @@ func windowsInterfaces(ctx context.Context, b []byte, o Options) (any, error) {
 		if s == "" || s == "Windows IP Configuration" {
 			continue
 		}
+		if continuation != "" && strings.HasPrefix(line, "        ") {
+			row[continuation] = append(entries(row[continuation]), s)
+			continue
+		}
+		continuation = ""
 		if strings.Contains(s, " adapter ") && strings.HasSuffix(s, ":") {
 			row = fieldsWithDefaults("connection_specific_dns_suffix description physical_address dhcp_enabled autoconfiguration_enabled dhcp_server dhcpv6_iaid dhcpv6_client_duid primary_wins_server lease_expires lease_obtained netbios_over_tcpip media_state", "connection_specific_dns_suffix_search_list ipv6_addresses temporary_ipv6_addresses link_local_ipv6_addresses ipv4_addresses default_gateways dns_servers extras")
 			full := strings.TrimSuffix(s, ":")
@@ -274,14 +281,23 @@ func windowsInterfaces(ctx context.Context, b []byte, o Options) (any, error) {
 			}
 			list, _ := row["ipv4_addresses"].([]any)
 			row["ipv4_addresses"] = append(list, current)
+		case "link_local_ipv6_address", "ipv6_address", "temporary_ipv6_address":
+			addr, status, _ := strings.Cut(v, "(")
+			host, zone, _ := strings.Cut(strings.TrimSpace(addr), "%")
+			item := object{"address": host, "prefix_length": raidNumber(zone, o.Raw), "status": nullable(strings.TrimSuffix(status, ")"))}
+			if key != "link_local_ipv6_address" {
+				delete(item, "prefix_length")
+			}
+			row[key+"es"] = append(entries(row[key+"es"]), item)
 		case "subnet_mask":
 			if current != nil {
 				current["subnet_mask"] = v
 			}
-		case "default_gateway", "dns_servers", "dns_suffix_search_list":
+		case "default_gateway", "dns_servers", "dns_suffix_search_list", "connection_specific_dns_suffix_search_list":
 			if key == "default_gateway" {
 				key = "default_gateways"
 			}
+			continuation = key
 			list, _ := row[key].([]any)
 			if v != "" {
 				row[key] = append(list, v)
@@ -289,8 +305,14 @@ func windowsInterfaces(ctx context.Context, b []byte, o Options) (any, error) {
 		default:
 			if _, known := row[key]; known {
 				row[key] = nullable(v)
-				if !o.Raw && (v == "Yes" || v == "No") {
-					row[key] = v == "Yes"
+				if !o.Raw && (key == "lease_expires" || key == "lease_obtained") {
+					if ts, err := time.ParseInLocation("Monday, January 2, 2006 3:04:05 PM", v, o.Location); err == nil {
+						row[key+"_epoch"] = ts.Unix()
+						row[key+"_iso"] = ts.Format("2006-01-02T15:04:05")
+					}
+				}
+				if !o.Raw && (v == "Yes" || v == "No" || v == "Enabled" || v == "Disabled") {
+					row[key] = v == "Yes" || v == "Enabled"
 				}
 			}
 		}

@@ -35,6 +35,13 @@ func adminFields(name string) Parser {
 			}
 			switch name {
 
+			case "update-alt-q":
+				if strings.HasPrefix(line, " ") {
+					if k, v, ok := strings.Cut(text, " "); ok {
+						row["slaves"] = append(entries(row["slaves"]), object{"name": k, "path": strings.TrimSpace(v)})
+					}
+					continue
+				}
 			case "nsd-control":
 				if strings.HasPrefix(text, "key: ") {
 					key := object{}

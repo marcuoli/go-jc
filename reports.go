@@ -147,7 +147,7 @@ func bigtable(ctx context.Context, b []byte, o Options) (any, error) {
 				return nil, err
 			}
 			if o.Raw {
-				ts, err := time.ParseInLocation("2006/01/02-15:04:05", date, time.Local)
+				ts, err := time.ParseInLocation("2006/01/02-15:04:05", date, o.Location)
 				if err != nil {
 					return nil, err
 				}
@@ -158,11 +158,17 @@ func bigtable(ctx context.Context, b []byte, o Options) (any, error) {
 				if cells[family] == nil {
 					cells[family] = map[string]string{}
 				}
-				cells[family][column] = value
+				if _, seen := cells[family][column]; !seen {
+					cells[family][column] = value
+				}
 			}
 		default:
 			key, stamp, ok := strings.Cut(s, "@")
 			if !ok {
+				if row != nil {
+					row["key"] = row["key"].(string) + "\n" + s
+					continue
+				}
 				return nil, errors.New("missing Bigtable timestamp")
 			}
 			family, column, _ = strings.Cut(strings.TrimSpace(key), ":")

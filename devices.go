@@ -158,8 +158,8 @@ func deviceRows(name string) Parser {
 				}
 			case "veracrypt":
 				f := strings.Fields(s)
-				if len(f) < 4 {
-					return nil, errors.New("invalid volume record")
+				if len(f) < 4 || raidNumber(strings.TrimSuffix(f[0], ":"), false) == nil {
+					continue
 				}
 				row = map[string]any{"slot": number(strings.TrimSuffix(f[0], ":"), false), "path": strings.Join(f[1:len(f)-2], " "), "device": f[len(f)-2], "mountpoint": f[len(f)-1]}
 			case "finger":

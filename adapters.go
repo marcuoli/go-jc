@@ -31,8 +31,7 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 		return mixer(rows, raw)
 	case "lpstat":
 		return printers(rows, raw)
-	case "xrandr":
-		return display(rows, input)
+
 	case "swapon":
 		raw = false
 	}
