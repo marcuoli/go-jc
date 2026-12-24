@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -76,7 +77,7 @@ func ethernet(ctx context.Context, b []byte, o Options) (any, error) {
 			}
 		}
 		row[key] = v
-		if raw {
+		if raw && key != "current_message_level" && key != "supported_ports" && !strings.HasSuffix(key, "link_modes") && !strings.HasSuffix(key, "fec_modes") {
 			continue
 		}
 		switch key {
@@ -156,6 +157,9 @@ func printers(ctx context.Context, b []byte, o Options) (any, error) {
 		switch {
 		case strings.HasPrefix(s, "scheduler is "):
 			r["scheduler_running"] = s == "scheduler is running"
+			if o.Raw {
+				r["scheduler_running"] = strings.TrimPrefix(s, "scheduler is ")
+			}
 		case strings.HasPrefix(s, "system default destination: "):
 			r["default_destination"] = strings.TrimPrefix(s, "system default destination: ")
 		case strings.HasPrefix(s, "members of class "):
@@ -168,6 +172,9 @@ func printers(ctx context.Context, b []byte, o Options) (any, error) {
 		case strings.Contains(s, "accepting requests since "):
 			selectPrinter(f[0])
 			current["accepting"] = !strings.Contains(s, " not accepting ")
+			if o.Raw {
+				current["accepting"] = strings.TrimSpace(strings.TrimPrefix(strings.Split(s, " requests since ")[0], f[0]))
+			}
 			_, v, _ := strings.Cut(s, "accepting requests since ")
 			stamp(current, "accepting_requests_since", v)
 		case f[0] == "printer" && len(f) >= 4:
@@ -341,7 +348,7 @@ func display(ctx context.Context, b []byte, o Options) (any, error) {
 			continue
 		}
 		if screen == nil {
-			continue
+			return nil, errors.New("missing screen header")
 		}
 		f := strings.Fields(s)
 		if len(f) > 1 && (f[1] == "connected" || f[1] == "disconnected") {
@@ -387,6 +394,10 @@ func display(ctx context.Context, b []byte, o Options) (any, error) {
 				props[property] = append(entries(props[property]), v)
 			}
 			continue
+		}
+		// xrandr indents properties with tabs. Space-indented entries belong to modes.
+		if strings.HasPrefix(line, " ") && strings.HasSuffix(s, ":") {
+			return nil, errors.New("invalid xrandr property indentation")
 		}
 		m := displayMode.FindStringSubmatch(f[0])
 		if m == nil {
@@ -456,6 +467,9 @@ func efiBoot(ctx context.Context, b []byte, o Options) (any, error) {
 			entry := object{"boot_option_reference": m[1], "display_name": label, "boot_option_enabled": m[2] == "*"}
 			if o.Raw {
 				entry["boot_option_enabled"] = m[2]
+				if m[2] == "" {
+					entry["boot_option_enabled"] = " "
+				}
 			}
 			if hasPath {
 				entry["uefi_device_path"] = path

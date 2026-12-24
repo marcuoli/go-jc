@@ -208,6 +208,9 @@ func parseNetstat(ctx context.Context, b []byte, o Options) (any, error) {
 			}
 			if (k == "rexmit" || k == "ooorcv" || k == "0_win") && len(rest) == 2 {
 				row[k] = nil
+				if raw {
+					row[k] = ""
+				}
 				continue
 			}
 			if win && len(rest) == 0 {
@@ -255,15 +258,13 @@ func parseNetstat(ctx context.Context, b []byte, o Options) (any, error) {
 				row[k] = v
 			case "route_flags":
 				row[k] = v
-				if !raw {
-					pretty := []string{}
-					for _, c := range v {
-						if val := routeCodes[c]; val != "" {
-							pretty = append(pretty, val)
-						}
+				pretty := []string{}
+				for _, c := range v {
+					if val := routeCodes[c]; val != "" {
+						pretty = append(pretty, val)
 					}
-					row["route_flags_pretty"] = pretty
 				}
+				row["route_flags_pretty"] = pretty
 			case "rexmt", "persist", "keep", "2msl", "delack", "rcvtime":
 				row[k] = rate(v, raw)
 			case "proto":

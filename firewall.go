@@ -317,7 +317,8 @@ func ufwProfile(ctx context.Context, b []byte, o Options) (any, error) {
 				parts = append([]string{"any"}, slices.DeleteFunc(parts, func(s string) bool { return s == "any" })...)
 			}
 			for _, part := range parts {
-				if part == "any" {
+				anyPort := part == "any"
+				if anyPort {
 					part = "0:65535"
 				}
 				a, z, rng := strings.Cut(part, ":")
@@ -325,7 +326,7 @@ func ufwProfile(ctx context.Context, b []byte, o Options) (any, error) {
 				val := number(a, o.Raw)
 				if rng {
 					key = p + "_ranges"
-					val = object{"start": number(a, o.Raw), "end": number(z, o.Raw)}
+					val = object{"start": number(a, o.Raw && !anyPort), "end": number(z, o.Raw && !anyPort)}
 				}
 				row[key] = append(entries(row[key]), val)
 			}

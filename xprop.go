@@ -20,6 +20,11 @@ func xProperties(ctx context.Context, b []byte, o Options) (any, error) {
 		if s == "" {
 			continue
 		}
+		if o.Raw && strings.HasPrefix(line, "\t") && len(rows) > 0 {
+			prev := obj(rows[len(rows)-1])
+			prev["value"] = strings.TrimLeft(asText(prev["value"])+"\n"+line, "\n")
+			continue
+		}
 		if props != nil && strings.HasPrefix(line, "\t") {
 			k, v, ok := strings.Cut(s, ": ")
 			if !ok {

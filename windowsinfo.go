@@ -32,6 +32,9 @@ func windowsInfo(ctx context.Context, b []byte, o Options) (any, error) {
 				}
 			case "hyper_v_requirements":
 				obj(r["hyperv_requirements"])[key] = v == "Yes"
+				if o.Raw {
+					obj(r["hyperv_requirements"])[key] = v
+				}
 			case "network_cards":
 				if strings.HasPrefix(k, "[") {
 					if card == nil || len(line)-len(strings.TrimLeft(line, " ")) < 30 {
@@ -39,6 +42,10 @@ func windowsInfo(ctx context.Context, b []byte, o Options) (any, error) {
 						card["name"] = v
 						if !o.Raw {
 							card["dhcp_enabled"] = false
+						} else {
+							card["dhcp_enabled"] = "No"
+							card["dhcp_server"] = ""
+							card["status"] = ""
 						}
 						r[section] = append(entries(r[section]), card)
 					} else {
@@ -61,13 +68,22 @@ func windowsInfo(ctx context.Context, b []byte, o Options) (any, error) {
 			h := object{}
 			if label, value, ok := strings.Cut(v, ":"); ok {
 				h[fieldKey(label)] = strings.TrimSpace(value) == "Yes"
+				if o.Raw {
+					h[fieldKey(label)] = strings.TrimSpace(value)
+				}
 			}
 			r["hyperv_requirements"] = h
 		default:
-			if !o.Raw && strings.HasSuffix(v, " MB") && strings.Contains(key, "memory") {
+			if o.Raw && strings.HasSuffix(v, " MB") && strings.Contains(key, "memory") {
+				r[key+"_mb"] = v
+			} else if !o.Raw && strings.HasSuffix(v, " MB") && strings.Contains(key, "memory") {
 				r[key+"_mb"] = number(strings.ReplaceAll(strings.TrimSuffix(v, " MB"), ",", ""), false)
 			} else {
-				r[key] = nullable(v)
+				if o.Raw {
+					r[key] = v
+				} else {
+					r[key] = nullable(v)
+				}
 			}
 		}
 	}

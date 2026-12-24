@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -25,11 +26,28 @@ func distinguishedName(n pkix.Name) map[string]any {
 			result[key] = values
 		}
 	}
-	if n.CommonName != "" {
-		result["common_name"] = n.CommonName
+	var common, serials, serialText, emails []string
+	for _, attr := range n.Names {
+		v, ok := attr.Value.(string)
+		if !ok {
+			continue
+		}
+		switch attr.Type.String() {
+		case "2.5.4.3":
+			common = append(common, v)
+		case "2.5.4.5":
+			serials = append(serials, hexOctets([]byte(v)))
+			serialText = append(serialText, v)
+		case "1.2.840.113549.1.9.1":
+			emails = append(emails, v)
+		}
 	}
-	if n.SerialNumber != "" {
-		result["serial_number"] = n.SerialNumber
+	for key, values := range map[string][]string{"common_name": common, "serial_number": serials, "serial_number_str": serialText, "email_address": emails} {
+		if len(values) == 1 {
+			result[key] = values[0]
+		} else if len(values) > 1 {
+			result[key] = values
+		}
 	}
 	return result
 }
@@ -40,13 +58,20 @@ func signatureAlgorithm(a x509.SignatureAlgorithm) map[string]any {
 	name := strings.ToLower(a.String())
 	left, right, ok := strings.Cut(name, "-")
 	if ok {
-		name = right + "_" + left
+		if left == "ecdsa" {
+			name = right + "_" + left
+		} else {
+			name = left + "_" + right
+		}
 	}
 	return algorithm(name, nil)
 }
 func publicInfo(key any) map[string]any {
 	info := map[string]any{}
 	switch k := key.(type) {
+	case ed25519.PublicKey:
+		info["algorithm"] = algorithm("ed25519", nil)
+		info["public_key"] = hexOctets(k)
 	case *ecdsa.PublicKey:
 		curve := map[string]string{"P-224": "secp224r1", "P-256": "secp256r1", "P-384": "secp384r1", "P-521": "secp521r1"}[k.Curve.Params().Name]
 		info["algorithm"] = algorithm("ec", curve)
@@ -75,46 +100,34 @@ func dates(row map[string]any, key string, t time.Time) {
 func ext(id string, critical bool, value any) map[string]any {
 	return map[string]any{"extn_id": id, "critical": critical, "extn_value": value}
 }
-func authority(b []byte) map[string]any {
-	return map[string]any{"key_identifier": hexOctets(b), "authority_cert_issuer": nil, "authority_cert_serial_number": nil}
-}
-func certificate(c *x509.Certificate) any {
+func certificate(c *x509.Certificate) any { return certificateInfo(c, publicInfo(c.PublicKey)) }
+func certificateInfo(c *x509.Certificate, key object) any {
 	sig := signatureAlgorithm(c.SignatureAlgorithm)
 	valid := map[string]any{}
 	dates(valid, "not_before", c.NotBefore)
 	dates(valid, "not_after", c.NotAfter)
-	extensions := []any{}
-	for _, e := range c.Extensions {
-		id := e.Id.String()
-		var value any = hexOctets(e.Value)
-		switch id {
-		case "2.5.29.15":
-			id = "key_usage"
-			usage := []string{}
-			for i, key := range []string{"digital_signature", "non_repudiation", "key_encipherment", "data_encipherment", "key_agreement", "key_cert_sign", "crl_sign", "encipher_only", "decipher_only"} {
-				if c.KeyUsage&(1<<i) != 0 {
-					usage = append(usage, key)
-				}
+	// crypto/x509 ignores extensions on a v1 certificate. Offline inspection
+	// still reports the explicitly tagged extension sequence when present.
+	extensions := extensionsOf(c.Extensions)
+	if c.Version == 1 && len(extensions) == 0 {
+		for _, field := range derSequence(c.RawTBSCertificate) {
+			if field.Class != 2 || field.Tag != 3 {
+				continue
 			}
-			slices.Sort(usage)
-			value = usage
-		case "2.5.29.19":
-			id = "basic_constraints"
-			var limit any
-			if c.MaxPathLen >= 0 {
-				limit = c.MaxPathLen
+			var values []pkix.Extension
+			if _, err := asn1.Unmarshal(field.Bytes, &values); err == nil {
+				extensions = extensionsOf(values)
 			}
-			value = map[string]any{"ca": c.IsCA, "path_len_constraint": limit}
-		case "2.5.29.14":
-			id = "key_identifier"
-			value = hexOctets(c.SubjectKeyId)
-		case "2.5.29.35":
-			id = "authority_key_identifier"
-			value = authority(c.AuthorityKeyId)
 		}
-		extensions = append(extensions, ext(id, e.Critical, value))
 	}
-	body := map[string]any{"version": fmt.Sprintf("v%d", c.Version), "serial_number": hexOctets(c.SerialNumber.Bytes()), "serial_number_str": c.SerialNumber.String(), "signature": sig, "issuer": distinguishedName(c.Issuer), "subject": distinguishedName(c.Subject), "validity": valid, "subject_public_key_info": publicInfo(c.PublicKey), "issuer_unique_id": nil, "subject_unique_id": nil, "extensions": extensions}
+	serial := hexOctets(c.SerialNumber.Bytes())
+	if serial == "" {
+		serial = "00"
+	}
+	if c.SerialNumber.Sign() < 0 {
+		serial = "(Negative)" + serial
+	}
+	body := map[string]any{"version": fmt.Sprintf("v%d", c.Version), "serial_number": serial, "serial_number_str": c.SerialNumber.String(), "signature": sig, "issuer": distinguishedName(c.Issuer), "subject": distinguishedName(c.Subject), "validity": valid, "subject_public_key_info": key, "issuer_unique_id": nil, "subject_unique_id": nil, "extensions": extensions}
 	return map[string]any{"tbs_certificate": body, "signature_algorithm": sig, "signature_value": hexOctets(c.Signature)}
 }
 func decodeDocument(name string, der []byte) (any, error) {
@@ -122,7 +135,7 @@ func decodeDocument(name string, der []byte) (any, error) {
 	case "x509-cert":
 		c, err := x509.ParseCertificate(der)
 		if err != nil {
-			return nil, err
+			return legacyDocument(name, der, err)
 		}
 		return certificate(c), nil
 	case "x509-csr":
@@ -130,40 +143,30 @@ func decodeDocument(name string, der []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		attrs := []any{}
-		for _, a := range c.Attributes {
-			attrs = append(attrs, a)
-		}
+		attrs := requestAttributes(c)
 		info := map[string]any{"version": "v1", "subject": distinguishedName(c.Subject), "subject_pk_info": publicInfo(c.PublicKey), "attributes": attrs}
 		return map[string]any{"certification_request_info": info, "signature_algorithm": signatureAlgorithm(c.SignatureAlgorithm), "signature": hexOctets(c.Signature)}, nil
 	default:
 		c, err := x509.ParseRevocationList(der)
 		if err != nil {
-			return nil, err
+			return legacyDocument(name, der, err)
 		}
-		sig := signatureAlgorithm(c.SignatureAlgorithm)
-		extensions := []any{}
-		for _, e := range c.Extensions {
-			switch e.Id.String() {
-			case "2.5.29.35":
-				extensions = append(extensions, ext("authority_key_identifier", e.Critical, authority(c.AuthorityKeyId)))
-			case "2.5.29.20":
-				extensions = append(extensions, ext("crl_number", e.Critical, c.Number))
-			default:
-				extensions = append(extensions, ext(e.Id.String(), e.Critical, hexOctets(e.Value)))
-			}
-		}
-		var revoked []any
-		for _, entry := range c.RevokedCertificateEntries {
-			item := map[string]any{"user_certificate": hexOctets(entry.SerialNumber.Bytes()), "user_certificate_str": entry.SerialNumber.String(), "crl_entry_extensions": entry.Extensions}
-			dates(item, "revocation_date", entry.RevocationTime)
-			revoked = append(revoked, item)
-		}
-		body := map[string]any{"version": "v2", "signature": sig, "issuer": distinguishedName(c.Issuer), "revoked_certificates": revoked, "crl_extensions": extensions}
-		dates(body, "this_update", c.ThisUpdate)
-		dates(body, "next_update", c.NextUpdate)
-		return map[string]any{"tbs_cert_list": body, "signature_algorithm": sig, "signature": hexOctets(c.Signature)}, nil
+		return revocationList(c), nil
 	}
+}
+func revocationList(c *x509.RevocationList) any {
+	sig := signatureAlgorithm(c.SignatureAlgorithm)
+	extensions := extensionsOf(c.Extensions)
+	var revoked []any
+	for _, entry := range c.RevokedCertificateEntries {
+		item := map[string]any{"user_certificate": entry.SerialNumber, "crl_entry_extensions": extensionsOf(entry.Extensions)}
+		dates(item, "revocation_date", entry.RevocationTime)
+		revoked = append(revoked, item)
+	}
+	body := map[string]any{"version": "v2", "signature": sig, "issuer": distinguishedName(c.Issuer), "revoked_certificates": revoked, "crl_extensions": extensions}
+	dates(body, "this_update", c.ThisUpdate)
+	dates(body, "next_update", c.NextUpdate)
+	return map[string]any{"tbs_cert_list": body, "signature_algorithm": sig, "signature": hexOctets(c.Signature)}
 }
 
 // Parse the original DER bytes intact. Trimming whitespace from binary
@@ -171,7 +174,7 @@ func decodeDocument(name string, der []byte) (any, error) {
 func documents(name string) Parser {
 	return func(ctx context.Context, b []byte, _ Options) (any, error) {
 		rows := []any{}
-		armored := bytes.HasPrefix(bytes.TrimSpace(b), []byte("-----BEGIN"))
+		armored := bytes.Contains(b, []byte("-----BEGIN ")) && (len(b) == 0 || b[0] != 0x30)
 		for len(b) > 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -182,10 +185,38 @@ func documents(name string) Parser {
 				if block == nil {
 					return nil, errors.New("invalid PEM")
 				}
-				der = block.Bytes
 				b = bytes.TrimSpace(rest)
+				if strings.HasSuffix(block.Type, "PRIVATE KEY") || block.Type == "PUBLIC KEY" {
+					continue
+				}
+				der = block.Bytes
+				if block.Type == "TRUSTED CERTIFICATE" {
+					var cert asn1.RawValue
+					if _, err := asn1.Unmarshal(der, &cert); err == nil {
+						der = cert.FullBytes
+					}
+				}
 			} else {
-				b = nil
+				var document asn1.RawValue
+				rest, err := asn1.Unmarshal(b, &document)
+				if err != nil {
+					return nil, err
+				}
+				der = document.FullBytes
+				b = rest
+			}
+			if name == "x509-cert" {
+				fields := derSequence(der)
+				if len(fields) > 0 && fields[len(fields)-1].Tag == asn1.TagSequence {
+					for _, raw := range fields {
+						item, err := decodeDocument(name, raw.FullBytes)
+						if err != nil {
+							return nil, err
+						}
+						rows = append(rows, item)
+					}
+					continue
+				}
 			}
 			item, err := decodeDocument(name, der)
 			if err != nil {
@@ -193,6 +224,65 @@ func documents(name string) Parser {
 			}
 			rows = append(rows, item)
 		}
+		if len(rows) == 0 {
+			return nil, errors.New("missing document")
+		}
 		return rows, nil
 	}
+}
+func requestAttributes(c *x509.CertificateRequest) []any {
+	attrs := []any{}
+	fields := derSequence(c.RawTBSCertificateRequest)
+	if len(fields) < 4 {
+		return attrs
+	}
+	for _, attr := range derFields(fields[3].Bytes) {
+		pair := derFields(attr.Bytes)
+		if len(pair) != 2 {
+			continue
+		}
+		id := oidName(pair[0])
+		name := id
+		values := []any{}
+		for _, raw := range derFields(pair[1].Bytes) {
+			var value any
+			switch id {
+			case "1.2.840.113549.1.9.14":
+				name = "extension_request"
+				value = extensionsOf(c.Extensions)
+			case "1.3.6.1.4.1.311.13.2.3":
+				name = "microsoft_os_version"
+				value = string(raw.Bytes)
+			case "1.3.6.1.4.1.311.21.20":
+				name = "microsoft_request_client_info"
+				var info struct {
+					ID                     int
+					Machine, User, Process string
+				}
+				if _, err := asn1.Unmarshal(raw.FullBytes, &info); err == nil {
+					value = object{"clientid": info.ID, "machinename": info.Machine, "username": info.User, "processname": info.Process}
+				}
+			case "1.3.6.1.4.1.311.13.2.2":
+				name = "microsoft_enrollment_csp_provider"
+				var info struct {
+					Spec      int
+					Name      string
+					Signature asn1.BitString
+				}
+				if _, err := asn1.Unmarshal(raw.FullBytes, &info); err == nil {
+					bits := []int{}
+					for i := range info.Signature.BitLength {
+						bits = append(bits, info.Signature.At(i))
+					}
+					value = object{"keyspec": info.Spec, "cspname": info.Name, "signature": bits}
+				}
+			}
+			if value == nil {
+				value = hexOctets(raw.FullBytes)
+			}
+			values = append(values, value)
+		}
+		attrs = append(attrs, object{"type": name, "values": values})
+	}
+	return attrs
 }

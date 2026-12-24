@@ -83,6 +83,9 @@ func performance(ctx context.Context, name string, r io.Reader, opts Options, em
 				}
 			}
 		case "pidstat-s":
+			if opts.buffered && len(columns) > 0 && f[0] != "#" && (len(f) < len(columns) || len(f[0]) < epochWidth || strings.Trim(f[0], "0123456789") != "") {
+				return fmt.Errorf("not pidstat data on line %d", line)
+			}
 			if !opts.buffered && f[0] != "#" {
 				if len(columns) == 0 {
 					continue

@@ -2,9 +2,9 @@ package jc
 
 import (
 	"context"
-	"encoding/csv"
+
 	"errors"
-	"io"
+
 	"net"
 	"net/netip"
 	"regexp"
@@ -141,7 +141,15 @@ func routePrint(ctx context.Context, b []byte, o Options) (any, error) {
 			if strings.HasPrefix(m[1], "0x") {
 				desc = "." + desc
 			}
-			result["interface_list"] = append(entries(result["interface_list"]), object{"interface_index": n, "mac_address": nullable(strings.ToLower(strings.ReplaceAll(m[2], " ", ":"))), "description": desc})
+			item := object{"interface_index": n, "mac_address": nullable(strings.ToLower(strings.ReplaceAll(m[2], " ", ":"))), "description": desc}
+			if o.Raw {
+				item["interface_index"] = m[1]
+				item["mac_address"] = m[2]
+				if _, tail, ok := strings.Cut(s, "..."); ok && len(tail) >= 24 && tail[23] == ' ' && !strings.Contains(tail[:23], ".") {
+					item["mac_address"] = tail[:23]
+				}
+			}
+			result["interface_list"] = append(entries(result["interface_list"]), item)
 			continue
 		}
 		if routes == nil || section == "" {
@@ -242,6 +250,9 @@ func wireguard(ctx context.Context, b []byte, o Options) (any, error) {
 			peer["preshared_key"] = f[2]
 		}
 		if o.Raw {
+			if peer["endpoint"] == nil {
+				delete(peer, "endpoint")
+			}
 			row["peers"].(map[string]any)[f[1]] = peer
 		} else {
 			peer["public_key"] = f[1]
@@ -254,27 +265,18 @@ func wireguard(ctx context.Context, b []byte, o Options) (any, error) {
 	return result, nil
 }
 func vpnStatus(ctx context.Context, b []byte, o Options) (any, error) {
-	reader := csv.NewReader(contextReader{ctx, strings.NewReader(string(b))})
-	reader.FieldsPerRecord = -1
+
 	result := map[string]any{"clients": []any{}, "routing_table": []any{}, "global_stats": map[string]any{}}
 	section := ""
 	updated := ""
-	for {
-		f, err := reader.Read()
-		if err == io.EOF {
-			return result, nil
-		}
-		if err != nil {
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		switch f[0] {
+		line = strings.TrimRight(line, " \r\t")
+		switch line {
 		case "OpenVPN CLIENT LIST":
 			section = "clients"
-			continue
-		case "Updated":
-			if len(f) > 1 {
-				updated = f[1]
-			}
 			continue
 		case "ROUTING TABLE":
 			section = "routing_table"
@@ -282,10 +284,29 @@ func vpnStatus(ctx context.Context, b []byte, o Options) (any, error) {
 		case "GLOBAL STATS":
 			section = "global_stats"
 			continue
-		case "Common Name", "Virtual Address", "END":
+		case "END":
+			return result, nil
+		case "", "Common Name,Real Address,Bytes Received,Bytes Sent,Connected Since":
 			continue
 		}
-		row := map[string]any{}
+		// OpenVPN permits unquoted commas in the common name.
+		f := strings.Split(line, ",")
+		if section == "clients" && len(f) == 2 && f[0] == "Updated" {
+			updated = f[1]
+			continue
+		}
+		if section == "clients" && len(f) > 5 {
+			f = append([]string{strings.Join(f[:len(f)-4], ",")}, f[len(f)-4:]...)
+		}
+		if section == "routing_table" {
+			if strings.HasPrefix(line, "Virtual Address,Common Name,") {
+				continue
+			}
+			if len(f) > 4 {
+				f = []string{f[0], strings.Join(f[1:len(f)-2], ","), f[len(f)-2], f[len(f)-1]}
+			}
+		}
+		row := object{}
 		switch {
 		case section == "clients" && len(f) == 5:
 			row["common_name"] = f[0]
@@ -295,7 +316,7 @@ func vpnStatus(ctx context.Context, b []byte, o Options) (any, error) {
 			row["connected_since"] = f[4]
 			row["updated"] = updated
 		case section == "routing_table" && len(f) == 4:
-			row["virtual_address"] = f[0]
+			row["virtual_address"] = strings.TrimSuffix(f[0], "C")
 			row["common_name"] = f[1]
 			row["real_address"] = f[2]
 			row["last_reference"] = f[3]
@@ -334,4 +355,5 @@ func vpnStatus(ctx context.Context, b []byte, o Options) (any, error) {
 		}
 		result[section] = append(result[section].([]any), row)
 	}
+	return result, nil
 }

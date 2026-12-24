@@ -95,6 +95,9 @@ func clockData(name string) Parser {
 			end := len(f)
 			if f[0] == "Linux" && end >= 5 {
 				end--
+				if strings.ContainsAny(f[end], "0123456789") {
+					return nil, errors.New("expected uname -a output")
+				}
 				r["operating_system"] = f[end]
 				r["processor"] = "unknown"
 				r["hardware_platform"] = "unknown"
@@ -275,6 +278,9 @@ func disks(ctx context.Context, b []byte, o Options) (any, error) {
 			if strings.Contains(text, " : ") {
 				part["device"] = strings.TrimSpace(k)
 				part["boot"] = false
+				if o.Raw {
+					part["boot"] = nil
+				}
 				for _, flag := range strings.Split(v, ",") {
 					key, val, _ := strings.Cut(strings.TrimSpace(flag), "=")
 					val = strings.TrimSpace(val)
@@ -283,6 +289,9 @@ func disks(ctx context.Context, b []byte, o Options) (any, error) {
 						part["id"] = val
 					case "bootable":
 						part["boot"] = true
+						if o.Raw {
+							part["boot"] = "*"
+						}
 					case "start", "size":
 						part[key] = number(val, o.Raw)
 					}
@@ -314,7 +323,11 @@ func disks(ctx context.Context, b []byte, o Options) (any, error) {
 						case "id", "device", "size":
 							part[col] = value
 						default:
-							part[col] = raidNumber(strings.TrimRight(value, "+-"), o.Raw)
+							if o.Raw {
+								part[col] = value
+							} else {
+								part[col] = raidNumber(strings.TrimRight(value, "+-"), false)
+							}
 						}
 					}
 					values = values[1:]
@@ -521,7 +534,7 @@ func simpleOutput(name string) Parser {
 							if v == "Unspecified" && !o.Raw {
 								dev[k] = nil
 							} else {
-								dev[k] = v
+								dev[k] = strings.Split(v, ", ")
 							}
 						case "hci_version", "lmp_version":
 							a, b, _ := strings.Cut(v, "  ")

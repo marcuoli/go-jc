@@ -34,7 +34,7 @@ func parseARP(ctx context.Context, b []byte, o Options) (any, error) {
 			continue
 		}
 		r := object{"name": f[0], "address": strings.Trim(f[1], "()"), "hwtype": nil, "hwaddress": nil}
-		if f[0] == "?" {
+		if f[0] == "?" && !o.Raw {
 			r["name"] = nil
 		}
 		if strings.Contains(f[3], ":") {
@@ -97,7 +97,13 @@ func parseRoute(ctx context.Context, b []byte, o Options) (any, error) {
 			if mode == "interfaces" {
 				if id, tail, ok := strings.Cut(s, "..."); ok {
 					mac, name, _ := strings.Cut(tail, "...")
-					interfaces = append(interfaces, object{"id": id, "mac": strings.Join(strings.Fields(mac), ":"), "name": strings.TrimLeft(name, ".")})
+					if o.Raw && mac == "" && len(tail) >= 17 {
+						mac = tail[:17]
+					}
+					if !o.Raw {
+						mac = strings.Join(strings.Fields(mac), ":")
+					}
+					interfaces = append(interfaces, object{"id": id, "mac": strings.TrimSpace(mac), "name": strings.TrimLeft(name, ".")})
 				}
 			} else if len(f) > 0 && f[0][0] >= '0' && f[0][0] <= '9' {
 				if mode == "v4" && len(f) == 5 {
@@ -177,7 +183,7 @@ func parseBlkid(ctx context.Context, b []byte, o Options) (any, error) {
 	}
 	set := func(k, v string) {
 		key := strings.ToLower(k)
-		if key == "devname" {
+		if key == "devname" && !o.Raw {
 			key = "device"
 		}
 		row[key] = v

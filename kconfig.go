@@ -30,7 +30,14 @@ func kconfig(ctx context.Context, b []byte, o Options) (any, error) {
 			}
 			continue
 		}
-		k, v, _ := strings.Cut(line, "=")
+		k, v, found := strings.Cut(line, "=")
+		if o.Raw {
+			section[k] = v
+			if !found {
+				section[k] = nil
+			}
+			continue
+		}
 		var value strings.Builder
 		for len(v) > 0 {
 			if strings.HasPrefix(v, "\\s") {
