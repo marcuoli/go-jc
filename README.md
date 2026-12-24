@@ -44,6 +44,10 @@ This preserves missing counters as nil and accepts multiple addresses per interf
 
 ## CLI
 
+Install the preview CLI with `go install github.com/marcuoli/go-jc/cmd/go-jc@v0.1.0-alpha.1`.
+For the SDK, use `go get github.com/marcuoli/go-jc@v0.1.0-alpha.1`.
+The API may change before stable release.
+
 ```sh
 go build ./cmd/go-jc
 df -h | ./go-jc --df -p

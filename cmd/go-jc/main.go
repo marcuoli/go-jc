@@ -8,11 +8,26 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strings"
 
 	jc "github.com/marcuoli/go-jc"
 	"go.yaml.in/yaml/v3"
 )
+
+// Release builds set version at link time. Module installations carry
+// the selected tag in the Go build information.
+var version string
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "development"
+}
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 func run(args []string, in io.Reader, out, stderr io.Writer) int {
@@ -61,7 +76,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 		case "-s", "--slurp":
 			slurp = true
 		case "-v", "--version":
-			fmt.Fprintln(out, "go-jc development, targeting jc", jc.ReferenceVersion)
+			fmt.Fprintf(out, "go-jc %s, targeting jc %s\n", buildVersion(), jc.ReferenceVersion)
 			return 0
 		case "-a", "--about":
 			entries := jc.Catalog()

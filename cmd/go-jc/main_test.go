@@ -7,11 +7,15 @@ import (
 )
 
 func TestCLI(t *testing.T) {
+	previous := version
+	version = "v0.1.0-alpha.1"
+	t.Cleanup(func() { version = previous })
 	for _, tc := range []struct {
 		args            []string
 		input, expected string
 		status          int
 	}{
+		{[]string{"--version"}, "", "go-jc v0.1.0-alpha.1, targeting jc 1.27.0\n", 0},
 		{[]string{"--yaml"}, "foo: 1\n", "[{\"foo\":1}]\n", 0},
 		{[]string{"--env", "-rp"}, "A=x\n", "{\n  \"A\": \"x\"\n}\n", 0},
 		{[]string{"--env", "-ry"}, "A=x\n", "---\n\"A\": \"x\"\n", 0},
