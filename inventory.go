@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -14,6 +15,8 @@ var dmiHeader = regexp.MustCompile("^Handle ([^,]+), DMI type ([0-9]+), ([0-9]+)
 func dmi(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
 	var row, values map[string]any
+	quiet := !strings.Contains(string(b), "Handle ")
+	var counts map[string]int
 	key := ""
 	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
@@ -24,11 +27,25 @@ func dmi(ctx context.Context, b []byte, o Options) (any, error) {
 			continue
 		}
 		if m := dmiHeader.FindStringSubmatch(text); m != nil {
+			counts = map[string]int{}
 			values = map[string]any{}
 			row = map[string]any{"handle": m[1], "type": number(m[2], o.Raw), "bytes": number(m[3], o.Raw), "values": values}
 			rows = append(rows, row)
 			key = ""
 			continue
+		}
+		if !strings.HasPrefix(line, "\t") && (quiet || row != nil && row["description"] != nil) {
+			counts = map[string]int{}
+			values = object{}
+			next := object{"values": values}
+			if !quiet {
+				for _, k := range []string{"handle", "type", "bytes"} {
+					next[k] = row[k]
+				}
+			}
+			row = next
+			rows = append(rows, row)
+			key = ""
 		}
 		if row == nil {
 			continue
@@ -38,13 +55,25 @@ func dmi(ctx context.Context, b []byte, o Options) (any, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "\t\t") && key != "" {
+			if v, ok := values[key].(string); ok && v != "" {
+				key += "_data"
+			}
 			list, _ := values[key].([]string)
 			values[key] = append(list, text)
 			continue
 		}
 		if k, v, ok := strings.Cut(text, ":"); ok {
 			key = strings.ToLower(strings.ReplaceAll(k, " ", "_"))
+			counts[key]++
+			if counts[key] > 1 {
+				key += "_" + strconv.Itoa(counts[key])
+			}
 			values[key] = strings.TrimSpace(v)
+		}
+	}
+	for _, v := range rows {
+		if len(obj(obj(v)["values"])) == 0 {
+			obj(v)["values"] = nil
 		}
 	}
 	return rows, nil

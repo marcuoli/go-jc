@@ -17,7 +17,7 @@ import (
 var native = map[string]Parser{
 	"ifconfig": unixInterfaces, "ipconfig": windowsInterfaces, "upower": power,
 	"netstat": parseNetstat,
-	"ps":      parsePS, "nmcli": parseNM, "dig": parseDig,
+	"ps":      parsePS, "lsusb": parseUSB, "nmcli": parseNM, "dig": parseDig,
 	"lsblk": parseBlocks,
 	"ss":    parseSS,
 	"ls":    capture("ls"), "stat": capture("stat"), "ping": capture("ping"), "rsync": capture("rsync"), "top": capture("top"),
