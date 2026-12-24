@@ -11,7 +11,7 @@ import (
 	"howett.net/plist"
 )
 
-func propertyList(_ context.Context, b []byte, _ Options) (any, error) {
+func propertyList(_ context.Context, b []byte, o Options) (any, error) {
 	if err := checkPlist(b); err != nil {
 		return nil, err
 	}
@@ -20,7 +20,7 @@ func propertyList(_ context.Context, b []byte, _ Options) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return plistData(v), nil
+	return plistData(v, o.Location), nil
 }
 
 func fieldKey(k string) string {

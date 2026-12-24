@@ -138,7 +138,26 @@ func distribution(fields []derValue, issuing bool) object {
 func extension(e pkix.Extension) object {
 	id := e.Id.String()
 	name := map[string]string{
-		"2.5.29.14": "key_identifier", "2.5.29.15": "key_usage", "2.5.29.17": "subject_alt_name", "2.5.29.18": "issuer_alt_name", "2.5.29.19": "basic_constraints", "2.5.29.20": "crl_number", "2.5.29.21": "crl_reason", "2.5.29.24": "invalidity_date", "2.5.29.28": "issuing_distribution_point", "2.5.29.29": "certificate_issuer", "2.5.29.30": "name_constraints", "2.5.29.31": "crl_distribution_points", "2.5.29.32": "certificate_policies", "2.5.29.35": "authority_key_identifier", "2.5.29.37": "extended_key_usage", "2.5.29.46": "freshest_crl", "1.3.6.1.5.5.7.1.1": "authority_information_access", "1.3.6.1.5.5.7.1.11": "subject_information_access", "1.3.6.1.4.1.11129.2.4.2": "signed_certificate_timestamp_list",
+		"2.16.840.1.113730.1.1":   "netscape_certificate_type",
+		"2.5.29.14":               "key_identifier",
+		"2.5.29.15":               "key_usage",
+		"2.5.29.17":               "subject_alt_name",
+		"2.5.29.18":               "issuer_alt_name",
+		"2.5.29.19":               "basic_constraints",
+		"2.5.29.20":               "crl_number",
+		"2.5.29.21":               "crl_reason",
+		"2.5.29.24":               "invalidity_date",
+		"2.5.29.28":               "issuing_distribution_point",
+		"2.5.29.29":               "certificate_issuer",
+		"2.5.29.30":               "name_constraints",
+		"2.5.29.31":               "crl_distribution_points",
+		"2.5.29.32":               "certificate_policies",
+		"2.5.29.35":               "authority_key_identifier",
+		"2.5.29.37":               "extended_key_usage",
+		"2.5.29.46":               "freshest_crl",
+		"1.3.6.1.5.5.7.1.1":       "authority_information_access",
+		"1.3.6.1.5.5.7.1.11":      "subject_information_access",
+		"1.3.6.1.4.1.11129.2.4.2": "signed_certificate_timestamp_list",
 	}[id]
 	if name == "" {
 		return ext(id, e.Critical, hexOctets(e.Value))
@@ -184,11 +203,15 @@ func extension(e pkix.Extension) object {
 			}
 			value = v
 		}
-	case "key_usage":
+	case "key_usage", "netscape_certificate_type":
 		var bits asn1.BitString
 		if _, err := asn1.Unmarshal(e.Value, &bits); err == nil {
 			usage := []string{}
-			for i, key := range []string{"digital_signature", "non_repudiation", "key_encipherment", "data_encipherment", "key_agreement", "key_cert_sign", "crl_sign", "encipher_only", "decipher_only"} {
+			names := []string{"digital_signature", "non_repudiation", "key_encipherment", "data_encipherment", "key_agreement", "key_cert_sign", "crl_sign", "encipher_only", "decipher_only"}
+			if name == "netscape_certificate_type" {
+				names = []string{"ssl_client", "ssl_server", "email", "object_signing", "reserved", "ssl_ca", "email_ca", "object_signing_ca"}
+			}
+			for i, key := range names {
 				if bits.At(i) == 1 {
 					usage = append(usage, key)
 				}
@@ -200,7 +223,10 @@ func extension(e pkix.Extension) object {
 		var names []string
 		for _, v := range fields {
 			oid := oidName(v)
-			if alias := map[string]string{"1.3.6.1.5.5.7.3.1": "server_auth", "1.3.6.1.5.5.7.3.2": "client_auth", "1.3.6.1.5.5.7.3.3": "code_signing", "1.3.6.1.5.5.7.3.4": "email_protection"}[oid]; alias != "" {
+			if alias := map[string]string{"1.3.6.1.5.5.7.3.1": "server_auth",
+				"1.3.6.1.5.5.7.3.2": "client_auth",
+				"1.3.6.1.5.5.7.3.3": "code_signing",
+				"1.3.6.1.5.5.7.3.4": "email_protection"}[oid]; alias != "" {
 				oid = alias
 			}
 			names = append(names, oid)
@@ -230,7 +256,9 @@ func extension(e pkix.Extension) object {
 			}
 			kind, location := generalName(pair[1])
 			oid := oidName(pair[0])
-			method := map[string]string{"1.3.6.1.5.5.7.48.1": "ocsp", "1.3.6.1.5.5.7.48.2": "ca_issuers", "1.3.6.1.5.5.7.48.5": "ca_repository"}[oid]
+			method := map[string]string{"1.3.6.1.5.5.7.48.1": "ocsp",
+				"1.3.6.1.5.5.7.48.2": "ca_issuers",
+				"1.3.6.1.5.5.7.48.5": "ca_repository"}[oid]
 			if method == "" {
 				method = oid
 			}

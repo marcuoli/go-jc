@@ -101,7 +101,7 @@ func pciIDs(ctx context.Context, b []byte, _ Options) (any, error) {
 			return nil, errors.New("invalid PCI entry")
 		}
 		key := "_" + fields[0]
-		label := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), fields[0]))
+		label := strings.Trim(strings.TrimPrefix(strings.TrimLeft(line, " \t"), fields[0]), " \t\r")
 		switch {
 		case strings.HasPrefix(line, "\t\t"):
 			if inClasses && device != nil {
@@ -114,7 +114,7 @@ func pciIDs(ctx context.Context, b []byte, _ Options) (any, error) {
 			if device[key] == nil {
 				device[key] = object{}
 			}
-			obj(device[key])["_"+fields[1]] = object{"subsystem_name": strings.TrimSpace(strings.TrimPrefix(label, fields[1]))}
+			obj(device[key])["_"+fields[1]] = object{"subsystem_name": strings.TrimLeft(strings.TrimPrefix(label, fields[1]), " \t")}
 		case strings.HasPrefix(line, "\t"):
 			if vendor == nil {
 				return nil, errors.New("missing PCI vendor")

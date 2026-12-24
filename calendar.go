@@ -188,6 +188,7 @@ func parseCalendar(ctx context.Context, b []byte, o Options) (any, error) {
 // timezone database. A provider's TZID need not be an IANA identifier.
 type calendarRule struct {
 	start   time.Time
+	until   time.Time
 	offset  int
 	month   time.Month
 	ordinal int
@@ -228,6 +229,8 @@ func calendarZones(lines []string) map[string]calendarZone {
 			for _, piece := range strings.Split(v, ";") {
 				k, value, _ := strings.Cut(piece, "=")
 				switch k {
+				case "UNTIL":
+					_, rule.until = calendarTime(value, time.UTC)
 				case "BYMONTH":
 					n, _ := strconv.Atoi(value)
 					if n >= 1 && n <= 12 {
@@ -269,7 +272,11 @@ func (z calendarZone) offsetAt(t time.Time) (int, bool) {
 		}
 		candidate := r.start
 		if r.month != 0 && r.ordinal != 0 {
-			for year := t.Year(); year >= t.Year()-1; year-- {
+			lastYear := t.Year()
+			if !r.until.IsZero() {
+				lastYear = min(lastYear, r.until.Year())
+			}
+			for year := lastYear; year >= lastYear-1; year-- {
 				first := time.Date(year, r.month, 1, r.start.Hour(), r.start.Minute(), r.start.Second(), 0, time.UTC)
 				delta := (int(r.weekday-first.Weekday())+7)%7 + 7*(r.ordinal-1)
 				if r.ordinal < 0 {
@@ -277,7 +284,7 @@ func (z calendarZone) offsetAt(t time.Time) (int, bool) {
 					delta = end.Day() - 1 - (int(end.Weekday()-r.weekday)+7)%7 + 7*(r.ordinal+1)
 				}
 				date := first.AddDate(0, 0, delta)
-				if date.Month() == r.month && !date.After(t) && date.After(candidate) {
+				if date.Month() == r.month && !date.After(t) && date.After(candidate) && (r.until.IsZero() || !date.After(r.until)) {
 					candidate = date
 					break
 				}

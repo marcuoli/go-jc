@@ -74,7 +74,7 @@ func checkPlist(data []byte) error {
 	return nil
 }
 
-func plistData(value any) any {
+func plistData(value any, loc *time.Location) any {
 	switch v := value.(type) {
 	case time.Time:
 		return v.UTC().Format("2006-01-02T15:04:05.999999")
@@ -84,15 +84,18 @@ func plistData(value any) any {
 		return object{"CF$UID": uint64(v)}
 	case []any:
 		for i, item := range v {
-			v[i] = plistData(item)
+			v[i] = plistData(item, loc)
 		}
 	case map[string]any:
 		for key, item := range v {
 			if ts, ok := item.(time.Time); ok {
-				v[key] = ts.Unix()
-				v[key+"_iso"] = plistData(ts)
+				// plistlib returns naive UTC wall-clock fields. jc interprets those
+				// fields in the capture location when producing its epoch companion.
+				ts = ts.UTC().Round(time.Microsecond)
+				v[key] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), ts.Nanosecond(), loc).Unix()
+				v[key+"_iso"] = plistData(ts, loc)
 			} else {
-				v[key] = plistData(item)
+				v[key] = plistData(item, loc)
 			}
 		}
 	}

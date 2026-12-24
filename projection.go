@@ -395,6 +395,10 @@ func display(ctx context.Context, b []byte, o Options) (any, error) {
 			}
 			continue
 		}
+		// xrandr indents properties with tabs. Space-indented entries belong to modes.
+		if strings.HasPrefix(line, " ") && strings.HasSuffix(s, ":") {
+			return nil, errors.New("invalid xrandr property indentation")
+		}
 		m := displayMode.FindStringSubmatch(f[0])
 		if m == nil {
 			continue

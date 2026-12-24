@@ -30,8 +30,14 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         try:
             value = jc.parse(name, data, raw=raw, quiet=True)
         except Exception as error:
+            if name.startswith('x509_') and isinstance(error, ValueError):
+                print(json.dumps([False, str(error)[:100]]))
+                continue
             if type(error).__name__ != 'ParseError' and not (
-                name == 'xrandr' and str(error) == 'There should be an identifiable screen'
+                name == 'xrandr' and type(error) is Exception and (
+                    str(error) == 'There should be an identifiable screen' or
+                    str(error).startswith('Line could not be categorized:')
+                )
             ):
                 raise
             print(json.dumps([False, str(error)[:100]]))

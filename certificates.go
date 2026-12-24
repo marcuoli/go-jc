@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -68,6 +69,9 @@ func signatureAlgorithm(a x509.SignatureAlgorithm) map[string]any {
 func publicInfo(key any) map[string]any {
 	info := map[string]any{}
 	switch k := key.(type) {
+	case ed25519.PublicKey:
+		info["algorithm"] = algorithm("ed25519", nil)
+		info["public_key"] = hexOctets(k)
 	case *ecdsa.PublicKey:
 		curve := map[string]string{"P-224": "secp224r1", "P-256": "secp256r1", "P-384": "secp384r1", "P-521": "secp521r1"}[k.Curve.Params().Name]
 		info["algorithm"] = algorithm("ec", curve)
@@ -96,12 +100,26 @@ func dates(row map[string]any, key string, t time.Time) {
 func ext(id string, critical bool, value any) map[string]any {
 	return map[string]any{"extn_id": id, "critical": critical, "extn_value": value}
 }
-func certificate(c *x509.Certificate) any {
+func certificate(c *x509.Certificate) any { return certificateInfo(c, publicInfo(c.PublicKey)) }
+func certificateInfo(c *x509.Certificate, key object) any {
 	sig := signatureAlgorithm(c.SignatureAlgorithm)
 	valid := map[string]any{}
 	dates(valid, "not_before", c.NotBefore)
 	dates(valid, "not_after", c.NotAfter)
+	// crypto/x509 ignores extensions on a v1 certificate. Offline inspection
+	// still reports the explicitly tagged extension sequence when present.
 	extensions := extensionsOf(c.Extensions)
+	if c.Version == 1 && len(extensions) == 0 {
+		for _, field := range derSequence(c.RawTBSCertificate) {
+			if field.Class != 2 || field.Tag != 3 {
+				continue
+			}
+			var values []pkix.Extension
+			if _, err := asn1.Unmarshal(field.Bytes, &values); err == nil {
+				extensions = extensionsOf(values)
+			}
+		}
+	}
 	serial := hexOctets(c.SerialNumber.Bytes())
 	if serial == "" {
 		serial = "00"
@@ -109,7 +127,7 @@ func certificate(c *x509.Certificate) any {
 	if c.SerialNumber.Sign() < 0 {
 		serial = "(Negative)" + serial
 	}
-	body := map[string]any{"version": fmt.Sprintf("v%d", c.Version), "serial_number": serial, "serial_number_str": c.SerialNumber.String(), "signature": sig, "issuer": distinguishedName(c.Issuer), "subject": distinguishedName(c.Subject), "validity": valid, "subject_public_key_info": publicInfo(c.PublicKey), "issuer_unique_id": nil, "subject_unique_id": nil, "extensions": extensions}
+	body := map[string]any{"version": fmt.Sprintf("v%d", c.Version), "serial_number": serial, "serial_number_str": c.SerialNumber.String(), "signature": sig, "issuer": distinguishedName(c.Issuer), "subject": distinguishedName(c.Subject), "validity": valid, "subject_public_key_info": key, "issuer_unique_id": nil, "subject_unique_id": nil, "extensions": extensions}
 	return map[string]any{"tbs_certificate": body, "signature_algorithm": sig, "signature_value": hexOctets(c.Signature)}
 }
 func decodeDocument(name string, der []byte) (any, error) {
