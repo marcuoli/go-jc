@@ -220,6 +220,8 @@ func accounts(name string) Parser {
 			case "user_name":
 				row = map[string]any{key: pair[1]}
 				rows = append(rows, row)
+			case "country_code":
+				continue
 			case "comment":
 				if name == "net-localgroup" {
 					result["comment"] = pair[1]

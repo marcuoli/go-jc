@@ -39,23 +39,6 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 			continue
 		}
 		switch name {
-		case "xprop":
-			if p := obj(row["property"]); p != nil {
-				delete(row, "property")
-				delete(row, "lines")
-				row["name"] = p["name"]
-				row["type"] = p["type"]
-				row["value"] = p["value"]
-				if !raw {
-					values := strings.Split(asText(p["value"]), ", ")
-					for i, v := range values {
-						values[i] = strings.Trim(v, "\"")
-					}
-					row["value"] = values
-					row["properties"] = object{}
-					row["message"] = asText(p["error"])
-				}
-			}
 		case "debconf-show":
 			pkg, key, _ := strings.Cut(asText(row["name"]), "/")
 			row["packagename"] = pkg
@@ -140,14 +123,6 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 		}
 	}
 	switch name {
-	case "systeminfo":
-		result := object{}
-		for _, item := range rows {
-			if r, ok := item.(object); ok {
-				result[fieldKey(asText(r["name"]))] = r["value"]
-			}
-		}
-		return result
 	}
 	return rows
 }

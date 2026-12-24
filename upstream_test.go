@@ -138,7 +138,7 @@ func TestUpstreamPairs(t *testing.T) {
 				// These captures use Pacific wall time. Apply the historical
 				// DST offset without changing the host timezone.
 				switch name {
-				case "lpstat", "pacman", "conntrack", "rpm-qi", "upower", "ipconfig", "mdadm", "vmstat", "ls", "git-log", "dig", "last", "stat", "rsync", "dir", "who", "date", "syslog", "cef", "certbot", "tune2fs", "mbox", "timedatectl":
+				case "systeminfo", "lpstat", "pacman", "conntrack", "rpm-qi", "upower", "ipconfig", "mdadm", "vmstat", "ls", "git-log", "dig", "last", "stat", "rsync", "dir", "who", "date", "syslog", "cef", "certbot", "tune2fs", "mbox", "timedatectl":
 					loc, e := time.LoadLocation("America/Los_Angeles")
 					if e != nil {
 						t.Fatal(e)
