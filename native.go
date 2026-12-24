@@ -51,7 +51,7 @@ var native = map[string]Parser{
 	"ssh-conf": sshConfig(false), "sshd-conf": sshConfig(true), "timestamp": timestamp,
 	"shadow": records("shadow"), "gshadow": records("gshadow"), "pgpass": records("pgpass"),
 	"known-hosts": records("known-hosts"), "authorized-keys": records("authorized-keys"),
-	"jar-manifest": readBlocks("jar-manifest"), "http-headers": readBlocks("http-headers"), "curl-head": readBlocks("curl-head"),
+	"jar-manifest": readBlocks("jar-manifest"), "http-headers": httpHeaders, "curl-head": httpHeaders,
 	"git-ls-remote": records("git-ls-remote"), "history": records("history"), "pip-list": records("pip-list"),
 	"syslog": table("syslog"), "syslog-bsd": table("syslog-bsd"), "clf": table("clf"),
 	"xml": parseXML, "toml": parseTOML, "semver": parseVersion, "email-address": parseEmail, "path": parsePath, "path-list": parsePaths,

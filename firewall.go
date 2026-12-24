@@ -4,40 +4,81 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 )
 
 func rules(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
 	var chain map[string]any
+	var keys []string
 	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		f := strings.Fields(line)
-		if len(f) == 0 || f[0] == "target" {
+		if len(f) == 0 {
 			continue
 		}
-		if f[0] == "Chain" && len(f) >= 4 {
+		if f[0] == "Chain" && len(f) >= 4 && strings.HasPrefix(f[2], "(") {
 			chain = map[string]any{"chain": f[1], "rules": []any{}}
-			if f[2] == "(policy" {
+			keys = nil
+			if f[2] == "(policy" && (len(f) == 4 || len(f) == 8) {
+				if len(f) == 8 {
+					chain["default_packets"] = counterValue(f[4], o.Raw)
+					chain["default_bytes"] = counterValue(f[6], o.Raw)
+				}
 				chain["default_policy"] = strings.TrimSuffix(f[3], ")")
-			} else {
-				chain["references"] = number(strings.TrimPrefix(f[2], "("), o.Raw)
 			}
 			rows = append(rows, chain)
 			continue
 		}
-		if chain == nil || len(f) < 5 {
-			return nil, errors.New("unexpected iptables layout")
+		if chain == nil {
+			return nil, errors.New("missing chain")
 		}
-		item := map[string]any{"target": f[0], "prot": f[1], "opt": f[2], "source": f[3], "destination": f[4], "options": nullable(strings.Join(f[5:], " "))}
-		if !o.Raw && f[2] == "--" {
-			item["opt"] = nil
+		if keys == nil && f[len(f)-1] == "destination" && slices.Contains(f, "target") {
+			keys = f
+			continue
+		}
+		if keys == nil {
+			keys = strings.Fields("target prot opt source destination")
+		}
+		idx := slices.Index(keys, "target")
+		if idx >= 0 && len(f) > idx+1 && (f[idx+1] == "--" || len(f) == len(keys)-1) {
+			f = slices.Insert(f, idx, "")
+		}
+		if len(f) < len(keys) {
+			return nil, errors.New("short iptables rule")
+		}
+		item := object{}
+		for i, k := range keys {
+			item[k] = f[i]
+			switch k {
+			case "num", "bytes", "pkts":
+				item[k] = counterValue(f[i], o.Raw)
+			case "opt", "target":
+				if !o.Raw && (f[i] == "" || f[i] == "--") {
+					item[k] = nil
+				}
+			}
+		}
+		if len(f) > len(keys) {
+			tail := line
+			for _, v := range f[:len(keys)] {
+				_, tail, _ = strings.Cut(tail, v)
+			}
+			item["options"] = strings.TrimLeft(tail, " \t")
 		}
 		chain["rules"] = append(chain["rules"].([]any), item)
 	}
 	return rows, nil
+}
+func counterValue(v string, raw bool) any {
+	if raw {
+		return v
+	}
+	return scaledDF(v, 1000)
 }
 func nft(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
@@ -80,40 +121,124 @@ func nft(ctx context.Context, b []byte, o Options) (any, error) {
 
 func ufwProfile(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
-	var row map[string]any
-	for _, s := range strings.Split(string(b), "\n") {
+	var row object
+	ports := false
+	field := "description"
+	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		s = strings.TrimSpace(s)
-		if s == "" {
+		s := strings.TrimSpace(line)
+		if s == "" || s == "--" {
 			continue
 		}
-		if k, v, ok := strings.Cut(s, ":"); ok {
-			if k == "Profile" {
-				row = map[string]any{}
-				rows = append(rows, row)
-			}
-			if row != nil && v != "" {
-				row[fieldKey(k)] = strings.TrimSpace(v)
-			}
+		k, v, _ := strings.Cut(s, ":")
+		v = strings.TrimSpace(v)
+		if k == "Profile" {
+			row = object{"profile": v}
+			rows = append(rows, row)
+			ports = false
 			continue
 		}
-		ports, proto, ok := strings.Cut(s, "/")
-		if !ok || row == nil {
-			return nil, errors.New("unsupported UFW port format")
+		if row == nil {
+			continue
 		}
-		key := proto + "_list"
-		list, _ := row[key].([]any)
-		for _, port := range strings.Split(ports, ",") {
-			list = append(list, number(port, o.Raw))
+		switch k {
+		case "Title", "Description":
+			field = strings.ToLower(k)
+			row[field] = v
+			continue
+		case "Port", "Ports":
+			ports = true
+			s = v
+			if s == "" {
+				continue
+			}
 		}
-		row[key] = list
-		if !o.Raw {
-			row["normalized_"+key] = list
+		if !ports {
+			row[field] = strings.TrimSpace(asText(row[field]) + " " + s)
+			continue
+		}
+		list, proto, _ := strings.Cut(s, "/")
+		for _, p := range []string{"tcp", "udp"} {
+			if proto != "" && proto != p {
+				continue
+			}
+			parts := strings.Split(list, ",")
+			if slices.Contains(parts, "any") {
+				parts = append([]string{"any"}, slices.DeleteFunc(parts, func(s string) bool { return s == "any" })...)
+			}
+			for _, part := range parts {
+				if part == "any" {
+					part = "0:65535"
+				}
+				a, z, rng := strings.Cut(part, ":")
+				key := p + "_list"
+				val := number(a, o.Raw)
+				if rng {
+					key = p + "_ranges"
+					val = object{"start": number(a, o.Raw), "end": number(z, o.Raw)}
+				}
+				row[key] = append(entries(row[key]), val)
+			}
+		}
+	}
+	if !o.Raw {
+		for _, v := range rows {
+			for _, p := range []string{"tcp", "udp"} {
+				normalizePorts(obj(v), p)
+			}
 		}
 	}
 	return rows, nil
+}
+
+func normalizePorts(r object, p string) {
+	type interval struct{ lo, hi int }
+	var ranges []interval
+	for _, v := range entries(r[p+"_ranges"]) {
+		a, e := strconv.Atoi(asText(obj(v)["start"]))
+		z, f := strconv.Atoi(asText(obj(v)["end"]))
+		if e == nil && f == nil && a >= 0 && a <= z {
+			ranges = append(ranges, interval{a, z})
+		}
+	}
+	slices.SortStableFunc(ranges, func(a, b interval) int { return a.lo - b.lo })
+
+	merged := ranges[:0]
+	for _, v := range ranges {
+		if i := len(merged) - 1; i >= 0 && merged[i].hi >= v.lo {
+			merged[i].hi = max(merged[i].hi, v.hi)
+		} else {
+			merged = append(merged, v)
+		}
+	}
+	key := "normalized_" + p
+	for _, v := range merged {
+		if v.hi > 65535 {
+			continue
+		}
+		r[key+"_ranges"] = append(entries(r[key+"_ranges"]), object{"start": v.lo, "end": v.hi})
+	}
+	ports := []int{}
+	for _, v := range entries(r[p+"_list"]) {
+		if n, e := strconv.Atoi(asText(v)); e == nil {
+			ports = append(ports, n)
+		}
+	}
+	slices.Sort(ports)
+	var list []int
+	for _, n := range slices.Compact(ports) {
+		for len(merged) > 0 && merged[0].hi < n {
+			merged = merged[1:]
+		}
+		if len(merged) == 0 || merged[0].lo > n {
+			list = append(list, n)
+		}
+	}
+	if len(list) > 0 {
+		r[key+"_list"] = list
+	}
 }
 func ufw(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
