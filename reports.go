@@ -3,6 +3,7 @@ package jc
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -200,9 +201,16 @@ func bandwidth(ctx context.Context, b []byte, o Options) (any, error) {
 	clients := []any{}
 	result := map[string]any{}
 	var client map[string]any
+	metadata := object{}
 	for _, s := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if k, v, ok := strings.Cut(s, ": "); ok {
+			if name := map[string]string{"interface": "device", "IP address is": "ip_address", "MAC address is": "mac_address"}[k]; name != "" {
+				metadata[name] = strings.TrimSpace(v)
+				continue
+			}
 		}
 		f := strings.Fields(s)
 		if len(f) < 4 {
@@ -211,14 +219,21 @@ func bandwidth(ctx context.Context, b []byte, o Options) (any, error) {
 		if len(f) >= 6 && (f[len(f)-5] == "=>" || f[len(f)-5] == "<=") {
 			pos := len(f) - 5
 			conn := rateFields(f[pos+1:], o.Raw)
-			conn["host_name"] = f[pos-1]
+			host := f[pos-1]
+			if _, err := netip.ParseAddr(host); err != nil && strings.Contains(host, ":") {
+				i := strings.LastIndexByte(host, ':')
+				host, conn["host_port"] = strings.Trim(host[:i], "[]"), host[i+1:]
+			}
+			conn["host_name"] = host
 			if f[pos] == "=>" {
 				conn["direction"] = "send"
 				client = map[string]any{"index": number(f[0], false), "connections": []any{conn}}
-				clients = append(clients, client)
+
 			} else if client != nil {
 				conn["direction"] = "receive"
 				client["connections"] = append(client["connections"].([]any), conn)
+				clients = append(clients, client)
+				client = nil
 			}
 			continue
 		}
@@ -233,7 +248,11 @@ func bandwidth(ctx context.Context, b []byte, o Options) (any, error) {
 		}
 		result[key] = rateFields(f[len(f)-3:], o.Raw)
 		if key == "cumulative_rate" {
+			for k, v := range metadata {
+				result[k] = v
+			}
 			result["clients"] = clients
+			client = nil
 			rows = append(rows, result)
 			clients = []any{}
 			result = map[string]any{}

@@ -13,7 +13,19 @@ import (
 var topHeader = regexp.MustCompile("^top - (\\S+) up (.+), (\\d+) users?, load averages?: ([0-9.]+),? ([0-9.]+),? ([0-9.]+)$")
 var durationFields = regexp.MustCompile("^(?:(\\d+) days?, )?(?:(\\d+):)?(\\d+)(?: mins?)?$")
 var topValues = regexp.MustCompile("[0-9]+(?:[.][0-9]+)?")
-var procColumns = map[string]string{"PID": "pid", "USER": "user", "PR": "priority", "NI": "nice", "VIRT": "virtual_mem", "RES": "resident_mem", "SHR": "shared_mem", "S": "status", "%CPU": "percent_cpu", "%MEM": "percent_mem", "TIME+": "time_hundredths", "COMMAND": "command"}
+var procColumns = map[string]string{"PID": "pid", "USER": "user", "PR": "priority", "NI": "nice", "VIRT": "virtual_mem", "RES": "resident_mem", "SHR": "shared_mem", "S": "status", "%CPU": "percent_cpu", "%MEM": "percent_mem", "TIME+": "time_hundredths", "COMMAND": "command",
+	"PPID": "parent_pid", "UID": "uid", "RUID": "real_uid", "RUSER": "real_user",
+	"SUID": "saved_uid", "SUSER": "saved_user", "GID": "gid", "GROUP": "group",
+	"PGRP": "pgrp", "TTY": "tty", "TPGID": "tty_process_gid", "SID": "session_id",
+	"nTH": "thread_count", "P": "last_used_processor", "TIME": "time", "SWAP": "swap",
+	"CODE": "code", "DATA": "data", "nMaj": "major_page_fault_count", "nMin": "minor_page_fault_count",
+	"nDRT": "dirty_pages_count", "WCHAN": "sleeping_in_function", "Flags": "flags", "CGROUPS": "cgroups",
+	"SUPGIDS": "supplementary_gids", "SUPGRPS": "supplementary_groups", "TGID": "thread_gid", "OOMa": "out_of_mem_adjustment",
+	"OOMs": "out_of_mem_score", "ENVIRON": "environment_variables", "vMj": "major_page_fault_count_delta", "vMn": "minor_page_fault_count_delta",
+	"USED": "used", "nsIPC": "ipc_namespace_inode", "nsMNT": "mount_namespace_inode", "nsNET": "net_namespace_inode",
+	"nsPID": "pid_namespace_inode", "nsUSER": "user_namespace_inode", "nsUTS": "nts_namespace_inode", "LXC": "lxc_container_name",
+	"RSan": "resident_anon_mem", "RSfd": "resident_file_backed_mem", "RSlk": "resident_locked_mem", "RSsh": "resident_shared_mem",
+	"CGNAME": "control_group_name", "NU": "numa_node"}
 var procStates = map[string]string{"S": "sleeping", "R": "running", "D": "uninterruptible sleep", "Z": "zombie", "T": "stopped", "I": "idle"}
 
 func topProcess(columns, f []string, raw bool) map[string]any {
@@ -30,7 +42,35 @@ func topProcess(columns, f []string, raw bool) map[string]any {
 			row[key] = procStates[s]
 		case "USER", "TIME+", "COMMAND":
 			row[key] = s
-		case "VIRT", "RES", "SHR":
+		case "%CPU", "%MEM":
+			row[key] = rate(s, false)
+		case "WCHAN", "LXC", "CGNAME", "CGROUPS", "Flags", "TTY", "GROUP", "RUSER", "SUSER", "TIME":
+			if s == "-" {
+				row[key] = nil
+			} else {
+				row[key] = s
+			}
+		case "SUPGIDS", "SUPGRPS", "ENVIRON":
+			var vals []any
+			if s != "-" {
+				vals = []any{}
+			}
+			split := ","
+			if label == "ENVIRON" {
+				split = " "
+			}
+			for _, v := range strings.Split(s, split) {
+				if v == "-" || strings.HasSuffix(v, "+") {
+					continue
+				}
+				if label == "SUPGIDS" {
+					vals = append(vals, number(v, false))
+				} else {
+					vals = append(vals, v)
+				}
+			}
+			row[key] = vals
+		case "VIRT", "RES", "SHR", "SWAP", "CODE", "DATA", "USED":
 			unit := "k"
 			if strings.ContainsAny(s, "kmgtp") {
 				unit = s[len(s)-1:]
@@ -40,7 +80,7 @@ func topProcess(columns, f []string, raw bool) map[string]any {
 			row[key+"_unit"] = unit
 			row[key+"_bytes"] = dfBytes(s + strings.ToUpper(unit))
 		default:
-			row[key] = decimal(s, false)
+			row[key] = dfBytes(s)
 		}
 	}
 	return row
@@ -95,8 +135,29 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 			if len(f) < len(columns) {
 				return invalid
 			}
-			last := len(columns) - 1
-			f[last] = strings.Join(f[last:], " ")
+			// Consume free-form columns without shifting the numeric suffix.
+			for j, k := range columns {
+				if len(f) <= len(columns) {
+					break
+				}
+				if k != "COMMAND" && k != "ENVIRON" {
+					continue
+				}
+				end := j + 1
+				limit := j + 1 + len(f) - len(columns)
+				if j == len(columns)-1 || k == "ENVIRON" {
+					end = limit
+				} else {
+					for end < limit {
+						if _, e := strconv.Atoi(f[end]); e == nil {
+							break
+						}
+						end++
+					}
+				}
+				f[j] = strings.Join(f[j:end], " ")
+				f = append(f[:j+1], f[end:]...)
+			}
 			row["processes"] = append(row["processes"].([]any), topProcess(columns, f, raw))
 			continue
 		}
@@ -116,11 +177,18 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 			return invalid
 		}
 		values := topValues.FindAllString(line, -1)
+		if len(values) == 6 && f[0] == "Tasks:" {
+			values = append(values[:3], values[4:]...)
+		}
 		if len(values) != len(keys) {
 			return invalid
 		}
 		for i, key := range keys {
-			row[key] = decimal(values[i], raw)
+			if strings.HasPrefix(key, "tasks_") {
+				row[key] = number(values[i], raw)
+			} else {
+				row[key] = rate(values[i], raw)
+			}
 			if !raw && len(keys) == 4 {
 				row[key+"_bytes"] = dfBytes(values[i] + strings.ToUpper(f[0][:1]))
 			}

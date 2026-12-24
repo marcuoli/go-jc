@@ -132,9 +132,7 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 				}
 			}
 		case "systemctl":
-			if row["marker"] == nil {
-				delete(row, "marker")
-			}
+			delete(row, "marker")
 		case "wc":
 			rename(row, "bytes", "characters")
 

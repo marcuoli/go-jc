@@ -54,6 +54,20 @@ func systemTable(name string) Parser {
 				break
 			}
 			row := map[string]any{}
+			if name == "systemctl-ls" {
+				for j, v := range f {
+					if j > 0 && strings.HasSuffix(v, ".socket") {
+						row["listen"] = strings.Join(f[:j], " ")
+						row["unit"] = v
+						if j+1 < len(f) {
+							row["activates"] = strings.Join(f[j+1:], " ")
+						}
+						rows = append(rows, row)
+						break
+					}
+				}
+				continue
+			}
 			if name == "ntpq" {
 				if len(f) > len(keys) && len(keys) > 0 {
 					n := len(f) - len(keys) + 1
