@@ -197,6 +197,9 @@ func procSpecial(s string, raw bool) (any, string) {
 				row[k+"_pretty"] = pretty
 			}
 		}
+		if !smaps {
+			return rows, "maps"
+		}
 		return rows, "smaps"
 	case mountHeader.MatchString(s) && strings.Contains(s, " - "):
 		rows := []any{}

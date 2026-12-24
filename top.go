@@ -132,7 +132,9 @@ samples:
 		invalid := fmt.Errorf("unsupported top layout at line %d", n)
 		if f[0] == "top" && (columns == nil || topHeader.MatchString(line)) {
 			if rejected != nil {
-				if err := o.rejected(scanner.Text(), rejected); err != nil {
+				// jc reports the line triggering a flush (the next header). Retain
+				// the failed sample's own header on the SDK error as well.
+				if err := o.rejected(scanner.Text(), &SampleError{Header: sampleHeader, Err: rejected}); err != nil {
 					return err
 				}
 			} else if row != nil {
@@ -269,10 +271,20 @@ samples:
 		return err
 	}
 	if rejected != nil {
-		return o.rejected(sampleHeader, rejected)
+		return o.rejected(sampleHeader, &SampleError{Header: sampleHeader, Err: rejected})
 	}
 	if row != nil {
 		return emit(Record{Data: row})
 	}
 	return nil
 }
+
+// SampleError identifies the rejected top sample even when the next
+// sample's header triggered delivery to WithStreamRecovery.
+type SampleError struct {
+	Header string
+	Err    error
+}
+
+func (e *SampleError) Error() string { return e.Err.Error() }
+func (e *SampleError) Unwrap() error { return e.Err }

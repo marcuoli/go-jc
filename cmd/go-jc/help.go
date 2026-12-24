@@ -72,10 +72,14 @@ func helpText(out io.Writer, level int, parser string) {
 
 func warnLog(parser string, data any, warn func(string)) {
 	switch parser {
-	case "syslog-s", "syslog-bsd-s", "cef-s", "clf-s":
+	case "syslog-s", "syslog-bsd-s", "cef-s", "syslog", "syslog-bsd", "cef":
 		if row, ok := data.(map[string]any); ok && len(row) == 1 {
 			if line, ok := row["unparsable"].(string); ok {
-				warn("Unparsable line found: " + line)
+				if parser == "cef" {
+					warn("Unparsable CEF line found: " + line)
+				} else {
+					warn("Unparsable line found: " + line)
+				}
 			}
 		}
 	}

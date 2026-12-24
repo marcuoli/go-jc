@@ -65,25 +65,24 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 	var about, versionInfo, list bool
 	var shell string
 	var meta, recoverLine, slurp, quiet bool
-	warn := func(s string) {
+	warnings := func(lines ...string) {
 		if !quiet {
-			fmt.Fprintln(stderr, "go-jc:  Warning -", s)
+			diagnostic(stderr, "Warning", lines...)
 		}
 	}
-
+	warn := func(s string) { warnings(s) }
+	failure := func(lines ...string) int { diagnostic(stderr, "Error", lines...); return min(md.status+100, 255) }
 	fail := func(err error) int {
 		if debug > 0 {
 			fmt.Fprintf(stderr, "go-jc parser=%q error=%T\n", parser, err)
 		}
-		msg := strings.ToValidUTF8(err.Error(), "?")
-		if debug == 0 {
-			msg, _, _ = strings.Cut(msg, "\n")
-			if len([]rune(msg)) > 200 {
-				msg = string([]rune(msg)[:200]) + "..."
-			}
+		return failure(err.Error())
+	}
+	parseFail := func(err error, stream bool) int {
+		if debug > 0 || parser == "" || strings.HasPrefix(err.Error(), "input exceeds") || strings.Contains(err.Error(), "token too long") {
+			return fail(err)
 		}
-		fmt.Fprintln(stderr, "go-jc:  Error -", msg)
-		return min(md.status+100, 255)
+		return failure(parserDiagnostic(parser, err, stream, recoverLine)...)
 	}
 	ctx := context.Background()
 	term := output(out)
@@ -235,7 +234,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			var known bool
 			parser, known = jc.CommandParser(args[i:])
 			if !known {
-				return fail(fmt.Errorf("unknown command %q", arg))
+				return fail(fmt.Errorf("%q cannot be used with Magic syntax. Use \"go-jc -h\" for help.", arg))
 			}
 			if help > 0 {
 				i = len(args)
@@ -290,7 +289,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 		return 0
 	}
 	if parser == "" && !auto {
-		return fail(fmt.Errorf("Missing or incorrect arguments. Use go-jc -h for help."))
+		return fail(fmt.Errorf("Missing or incorrect arguments. Use \"go-jc -h\" for help."))
 	}
 	for _, p := range catalog {
 		if p.Argument == "--"+parser {
@@ -302,8 +301,8 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 	if !binary && parser != "" {
 		in = &textInput{r: bufio.NewReader(in)}
 	}
-	if debug > 1 {
-		fmt.Fprintf(stderr, "go-jc parser=%q slurp=%t meta=%t\n", parser, slurp, meta)
+	if !slurp || allowed {
+		platformWarning(parser, warnings)
 	}
 	in, err := bounds.apply(in)
 	if err != nil {
@@ -311,7 +310,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 	}
 	if slurp {
 		if !allowed {
-			return fail(fmt.Errorf("Slurp option not available with the %s parser. Use go-jc -hhh to find compatible parsers.", parser))
+			return failure("Slurp option not available with the "+parser+" parser.", "Use \"go-jc -hhh\" to find compatible parsers.")
 		}
 		rows := []any{}
 		if len(procFiles) > 1 {
@@ -349,6 +348,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 		return md.status
 	}
 	if streaming {
+		var writeErr error
 		if recoverLine {
 			opts = append(opts, jc.WithStreamRecovery(func(line string, cause error) error {
 				data := map[string]any{}
@@ -357,10 +357,10 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 				fields := data["_jc_meta"].(map[string]any)
 				fields["line"] = strings.TrimRight(line, " \t\r\n")
 				fields["error"] = streamMessage(parser, cause)
-				return encode(data)
+				writeErr = encode(data)
+				return writeErr
 			}))
 		}
-		var writeErr error
 		if err := jc.Stream(ctx, parser, in, func(r jc.Record) error {
 			if !recoverLine {
 				warnLog(parser, r.Data, warn)
@@ -374,21 +374,21 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			writeErr = encode(r.Data)
 			return writeErr
 		}, opts...); err != nil {
-			if recoverLine || writeErr != nil || debug > 0 {
+			if writeErr != nil {
 				return fail(err)
 			}
-			return fail(fmt.Errorf("Parser issue with %s: %s. Use the ignore_exceptions option (-qq) to ignore streaming parser errors.", parser, streamMessage(parser, err)))
+			return parseFail(err, true)
 		}
 		return md.status
 	}
 	res, err := jc.ParseReader(ctx, parser, in, opts...)
 	if err != nil {
-		return fail(err)
+		return parseFail(err, false)
 	}
 	if res.State == jc.Partial {
 		if rows, ok := res.Data.([]any); ok {
 			for _, r := range rows {
-				warnLog(res.Parser+"-s", r, warn)
+				warnLog(res.Parser, r, warn)
 			}
 		}
 	}

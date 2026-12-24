@@ -9,6 +9,16 @@ import (
 )
 
 var errProcUnknown = errors.New("unknown proc layout")
+var procKinds = func() map[string]bool {
+	kinds := map[string]bool{}
+	for _, p := range ExtendedCatalog() {
+		if k, ok := strings.CutPrefix(p.Argument, "--proc-"); ok {
+			kinds[k] = true
+		}
+	}
+	return kinds
+}()
+
 var procSignatures = []struct{ prefix, kind string }{
 	{"BOOT_IMAGE=", "cmdline"}, {"processor", "cpuinfo"}, {"Character devices:", "devices"}, {"MemTotal:", "meminfo"}, {"Page block order:", "pagetypeinfo"}, {"major minor", "partitions"}, {"slabinfo - version:", "slabinfo"}, {"cpu ", "stat"}, {"Filename", "swaps"}, {"Linux version ", "version"}, {"nr_free_pages ", "vmstat"}, {"rtc_time", "driver-rtc"}, {"IP address", "net-arp"}, {"Idx", "net-igmp"}, {"protocol ", "net-protocols"}, {"Iface", "net-route"}, {"Num ", "net-unix"}, {"pos:", "pid-fdinfo"}, {"rchar:", "pid-io"}, {"Name:", "pid-status"}, {"TcpExt:", "net-netstat"}, {"IpExt:", "net-netstat"},
 }
@@ -148,6 +158,9 @@ func readProcData(ctx context.Context, kind, s string, raw bool) (any, error) {
 	switch kind {
 	case "pid-maps", "pid-fdinfo", "pid-smaps", "pid-mountinfo", "version", "net-netstat":
 		if data, k := procSpecial(s, raw); k != "" {
+			if k != strings.TrimPrefix(kind, "pid-") {
+				return nil, fmt.Errorf("expected %s layout, found %s", kind, k)
+			}
 			return data, nil
 		}
 	case "pid-statm":

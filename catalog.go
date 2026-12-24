@@ -16,8 +16,26 @@ var catalog []byte
 //go:embed extended.json
 var extended []byte
 
+//go:embed platforms.json
+var platforms []byte
+
+var compatible = func() map[string]string {
+	var groups map[string][]string
+	if err := json.Unmarshal(platforms, &groups); err != nil {
+		panic(err)
+	}
+	out := map[string]string{}
+	for group, names := range groups {
+		for _, name := range names {
+			out[name] = group
+		}
+	}
+	return out
+}()
+
 // ParserInfo describes an upstream parser. Version refers to the upstream implementation.
 type ParserInfo struct {
+	Compatible  []string `json:"compatible,omitempty"`
 	Hidden      bool     `json:"hidden,omitempty"`
 	Deprecated  bool     `json:"deprecated,omitempty"`
 	Name        string   `json:"name"`
@@ -31,21 +49,21 @@ type ParserInfo struct {
 }
 
 // Catalog returns an independent snapshot of the reference catalog.
-func Catalog() []ParserInfo {
+func Catalog() []ParserInfo { return metadata(catalog) }
+func metadata(data []byte) []ParserInfo {
 	var entries []ParserInfo
-	if err := json.Unmarshal(catalog, &entries); err != nil {
+	if err := json.Unmarshal(data, &entries); err != nil {
 		panic(err)
+	}
+	for i, p := range entries {
+		entries[i].Compatible = strings.Fields(compatible[p.Name])
 	}
 	return entries
 }
 
 // ExtendedCatalog includes hidden proc readers and deprecated airport commands.
 func ExtendedCatalog() []ParserInfo {
-	var extra []ParserInfo
-	if err := json.Unmarshal(extended, &extra); err != nil {
-		panic(err)
-	}
-	return append(Catalog(), extra...)
+	return append(Catalog(), metadata(extended)...)
 }
 
 // CommandParser resolves the longest known command prefix without running it.

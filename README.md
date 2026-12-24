@@ -75,10 +75,20 @@ and parser definitions. Run `go generate .` after updating jsonize. The tests
 verify every file against the selected module. Additional commands appear in
 --list and may produce their own schemas.
 The SDK supports custom parsers through NewRegistry. It does not load Python plugins.
-Use `-C` to force ANSI colors for JSON, `-m` for monochrome and `-d` or `-dd`
+Use `-C` to force ANSI colors for JSON or YAML, `-m` for monochrome and `-d` or `-dd`
 for diagnostics. Generate completion scripts with `-B` (Bash), `-Z` (Zsh) or
 `-X` (Xonsh). The scripts suggest options, parser names and command prefixes.
-After a command, the shell handles further completion. Use `-hh` to see the
+Load the script in the interactive shell where you want completion.
+
+| Shell | Setup |
+| --- | --- |
+| Bash | `source <(go-jc -B)` |
+| Zsh | Run `autoload -Uz compinit && compinit`, then `source <(go-jc -Z)` |
+| Xonsh | Run `go-jc -X > go-jc.xsh`, then `source go-jc.xsh` |
+
+Help narrows suggestions to parsers. About mode offers output modifiers.
+After a command, further completion depends on the shell and its installed
+command definitions. Use `-hh` to see the
 extended catalog or `-hhh` to list parsers by category.
 
 The following examples use the development branch. On Linux, the CLI can
@@ -96,13 +106,23 @@ share one envelope. `-q` suppresses warnings. `-qq` also reports recoverable
 stream errors in `_jc_meta` and continues at the next record or sample.
 For SDK callers, `jc.WithStreamRecovery(func(line string, cause error) error)`
 receives rejected records in order. Return nil to continue or an error to
-stop. Strict mode, I/O failures and consumer errors stop the stream.
+stop. When a new top header triggers an error for the preceding sample,
+`line` identifies the triggering header as in jc. Use `errors.As` with
+`*jc.SampleError` to obtain the rejected sample’s own `Header`.
+Strict mode, I/O failures and consumer errors stop the stream.
 The CLI converts non-finite YAML and TOML numbers to null. SDK callers can
 opt in with `jc.WithNullNonFinite(true)`. The default SDK behavior rejects them.
 
 The CLI writes records directly, so `-u` needs no extra buffering change.
-Help, diagnostics and presentation can differ from Python jc. Exact terminal
-rendering and shell-specific argument completion are outside the fixture checks.
+Warnings use the upstream platform lists and can be suppressed with `-q`.
+Diagnostics escape control characters and respect `COLUMNS`. Tests compare
+wording after accounting for line wrapping and the `go-jc` program name.
+Debug output describes Go errors. Python traceback frames and third-party
+shell configuration are specific to their respective environments.
+
+Run `python3 cmd/go-jc/testdata/shells.py` on Linux with a trusted `go-jc`
+binary on PATH, Bash, Zsh and Xonsh installed. The optional test sends Tab
+keystrokes through pseudo-terminals using temporary home directories.
 
 ## Verification
 

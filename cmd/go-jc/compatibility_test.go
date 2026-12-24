@@ -56,7 +56,9 @@ func TestReferenceOptions(t *testing.T) {
 		t.Skip("requires jc 1.27.0")
 	}
 	cases := [][2]string{
-		{"", "A=x\n"}, {"--env extra", "A=x\n"}, {"--unknown --other", "x\n"},
+		{"--clf", "bad\n"}, {"--syslog", "bad\n"}, {"--syslog-bsd", "bad\n"}, {"--cef", "bad\n"},
+		{"--proc-pid-stat -q", "bad\n"}, {"--toml -q", "bad\n"}, {"--yaml -q", "x: [1,\n"}, {"--xml -q", "bad\n"}, {"--proc-uptime -q", "bad\n"}, {"--x509-cert -q", "bad\n"},
+		{"--uname", "bad\n"}, {"unknown-command", ""}, {"--ls-s", "bad\n"}, {"--syslog-s", "bad\n"}, {"--proc -q", "bad\n"}, {"", "A=x\n"}, {"--env extra", "A=x\n"}, {"--unknown --other", "x\n"},
 		{"--raw --monochrome --pretty --env", "A=x\n"}, {"--env --meta-out --raw", "_jc_meta=text\n"},
 		{"--env -r -2:-1", "A=1\nB=2\nC=3\n"}, {"--env :0", "A=1\n"},
 		{"--env -qu", "A=foo\n"}, {"--env -d", "A=x\n"}, {"--env -dd", "A=x\n"},
@@ -73,7 +75,9 @@ func TestReferenceOptions(t *testing.T) {
 	}
 	for _, p := range catalog {
 		if p.Streaming {
-			cases = append(cases, [2]string{p.Argument + " -qq", "bad\n"})
+			for _, flag := range []string{"", " -q", " -qq"} {
+				cases = append(cases, [2]string{p.Argument + flag, "bad\n"})
+			}
 		}
 	}
 	for _, tc := range cases {
@@ -82,12 +86,20 @@ func TestReferenceOptions(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), py, append([]string{"-B", "-m", "jc"}, args...)...)
 			cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8")
 			cmd.Stdin = strings.NewReader(tc[1])
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
 			want, err := cmd.Output()
 			if err != nil && cmd.ProcessState == nil {
 				t.Fatal(err)
 			}
 			var out, diag bytes.Buffer
 			code := run(args, strings.NewReader(tc[1]), &out, &diag)
+			normalize := func(s string) string {
+				return strings.ReplaceAll(strings.Join(strings.Fields(strings.ReplaceAll(s, "go-jc", "jc")), " "), "non- streaming", "non-streaming")
+			}
+			if normalize(diag.String()) != normalize(stderr.String()) {
+				t.Errorf("diagnostic %q want %q", normalize(diag.String()), normalize(stderr.String()))
+			}
 			if code != cmd.ProcessState.ExitCode() || !reflect.DeepEqual(documents(t, out.Bytes()), documents(t, want)) {
 				t.Errorf("got status %d %s %s; want %d %s", code, out.Bytes(), diag.Bytes(), cmd.ProcessState.ExitCode(), want)
 			}
@@ -124,4 +136,23 @@ func documents(t *testing.T, b []byte) []any {
 		docs = append(docs, v)
 	}
 	return docs
+}
+func TestProcText(t *testing.T) {
+	rows, err := procRows([]string{"/proc/cmdline", "/proc/uptime"}, [][]byte{[]byte("BOOT_IMAGE=abc\xff"), []byte("1.20 3.40")}, nil)
+	if err != nil || rows[0].(map[string]any)["BOOT_IMAGE"] != "abc\\xff" {
+		t.Fatal(rows, err)
+	}
+}
+func TestDiagnosticControls(t *testing.T) {
+	t.Setenv("COLUMNS", "40")
+	var out strings.Builder
+	diagnostic(&out, "Warning", "bad\x1b[2J\u009b"+strings.Repeat("x", 4500))
+	for _, line := range strings.Split(out.String(), "\n") {
+		if len(line) > 40 || strings.ContainsAny(line, "\x1b\u009b") {
+			t.Fatal(line)
+		}
+	}
+	if !strings.Contains(out.String(), "characters)") {
+		t.Fatal("missing original size")
+	}
 }

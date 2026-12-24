@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -117,7 +118,7 @@ func readProc(names []string) ([][]byte, error) {
 func procRows(names []string, files [][]byte, opts []jc.Option) ([]any, error) {
 	var rows []any
 	for i, b := range files {
-		r, err := jc.Parse("proc", b, opts...)
+		r, err := jc.ParseReader(context.Background(), "proc", &textInput{r: bufio.NewReader(bytes.NewReader(b))}, opts...)
 		if err != nil {
 			return nil, err
 		}

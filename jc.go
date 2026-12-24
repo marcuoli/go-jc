@@ -244,7 +244,7 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 		if name == "proc" {
 			kind = detectProc(string(input))
 		}
-		if kind != "" {
+		if procKinds[kind] {
 			special, err = readProcData(ctx, kind, string(input), o.Raw)
 			if err != errProcUnknown {
 				res.Variant = kind

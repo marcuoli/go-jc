@@ -159,7 +159,7 @@ func streamMessage(parser string, err error) string {
 	case "clf-s":
 		return "ParseError: Not Common Log Format data"
 	case "csv-s", "csv-ih-s", "tsv-s", "tsv-ih-s":
-		return "ParseError: " + err.Error()
+		return "ParseError: " + strings.Replace(err.Error(), "streaming TSV", "streaming CSV", 1)
 	case "ls-s":
 		return "ParseError: Not ls -l data"
 	case "git-log-s":
