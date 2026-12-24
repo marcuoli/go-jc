@@ -56,6 +56,7 @@ func (r Result) Decode(dst any) error {
 }
 
 type Options struct {
+	buffered bool // Buffered parsers share scanners but may use different record schemas.
 	Location *time.Location
 	Strict   bool
 	Raw      bool

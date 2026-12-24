@@ -2,6 +2,7 @@ package jc
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,7 @@ import (
 )
 
 var pingStart = regexp.MustCompile(`^PING\s+([^(]*)\((?:[^(]*\()?([^) ]+)\)+(:?)(?: from \S+ .*?:)?\s+(\d+)`)
-var pingReply = regexp.MustCompile(`^(\d+) bytes from (?:.* \()?([^ )]+)\)?[:,] (?:icmp_)?(?:seq|req)=(\d+) (?:ttl|hlim)=(\d+) time[=<]([0-9.]+) ms`)
+var pingReply = regexp.MustCompile(`^(\d+) bytes from (?:.* \()?([^ )]+)\)?[:,] (?:icmp_)?(?:seq|req)=(\d+)(?: (?:ttl|hlim)=(\d+))?(?: time[=<]([0-9.]+) ms)?`)
 var pingStats = regexp.MustCompile(`^(\d+) packets transmitted, (\d+) (?:packets )?received, (.*?)([0-9.]+)% packet loss(?:, time (\d+)ms)?`)
 var ping6Start = regexp.MustCompile(`^PING6\((\d+)=.*?\) (\S+) --> (\S+)`)
 var pingError = regexp.MustCompile(`^From (?:\S+ )?\(?([^ )]+)\)? icmp_seq=(\d+) (.+)`)
@@ -45,6 +46,14 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 	var filename strings.Builder
 	scanner := bufio.NewScanner(contextReader{ctx, r})
 	scanner.Buffer(nil, 4<<20)
+	// Raw BSD ping retains the line ending on the final RTT field.
+	terminated := false
+	if name == "ping-s" && raw && !o.buffered {
+		scanner.Split(func(data []byte, eof bool) (int, []byte, error) {
+			terminated = bytes.IndexByte(data, '\n') >= 0
+			return bufio.ScanLines(data, eof)
+		})
+	}
 	var current map[string]any
 	var dest, section string
 	var size, pattern any
@@ -108,6 +117,17 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 			}
 			if m := pingStats.FindStringSubmatch(line); m != nil {
 				current = object{"type": "summary", "destination_ip": dest, "sent_bytes": size, "pattern": pattern, "packets_transmitted": number(m[1], raw), "packets_received": number(m[2], raw), "packet_loss_percent": rate(m[4], raw), "duplicates": number("0", raw), "errors": nil, "corrupted": nil}
+				if !o.buffered {
+					for _, key := range strings.Fields("round_trip_ms_min round_trip_ms_avg round_trip_ms_max round_trip_ms_stddev") {
+						current[key] = nil
+					}
+					if bsd {
+						delete(current, "errors")
+						delete(current, "corrupted")
+					} else {
+						current["time_ms"] = nil
+					}
+				}
 				if m[5] != "" {
 					current["time_ms"] = rate(m[5], raw)
 				}
@@ -127,6 +147,9 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				current["round_trip_ms_stddev"] = nil
 				for i, k := range []string{"min", "avg", "max", "stddev"} {
 					if i < len(values) {
+						if bsd && terminated && i == len(values)-1 {
+							values[i] += "\n"
+						}
 						current["round_trip_ms_"+k] = rate(values[i], raw)
 					}
 				}
@@ -147,7 +170,7 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				reply["timestamp"] = ts
 			}
 			switch {
-			case pingReply.MatchString(line):
+			case pingReply.MatchString(line) && (!o.buffered || pingReply.FindStringSubmatch(line)[5] != ""):
 				m := pingReply.FindStringSubmatch(line)
 				reply["type"] = "reply"
 				reply["response_bytes"] = number(m[1], raw)
@@ -155,6 +178,15 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				reply["icmp_seq"] = number(m[3], raw)
 				reply["ttl"] = number(m[4], raw)
 				reply["time_ms"] = rate(m[5], raw)
+				if m[5] == "" {
+					reply["time_ms"] = nil
+				}
+				if m[4] == "" {
+					reply["ttl"] = nil
+				}
+				if bsd && !o.buffered {
+					break
+				}
 				reply["duplicate"] = strings.Contains(line, "DUP!")
 				if seq, e := strconv.ParseUint(m[3], 10, 16); bsd && e == nil {
 					reply["duplicate"] = sequences[seq] || reply["duplicate"] == true
@@ -163,30 +195,50 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 			case strings.HasPrefix(line, "no answer yet for icmp_seq=") || strings.HasPrefix(line, "Request timeout for icmp_seq "):
 				reply["type"] = "timeout"
 				reply["icmp_seq"] = number(line[strings.LastIndexAny(line, " =")+1:], raw)
-				if bsd {
+				if bsd && o.buffered {
 					reply["duplicate"] = false
 				}
 			case pingError.MatchString(line):
 				m := pingError.FindStringSubmatch(line)
+				if !o.buffered {
+					delete(reply, "pattern")
+				}
 				reply["type"] = strings.ReplaceAll(strings.ToLower(m[3]), " ", "_")
 				reply["response_ip"] = m[1]
 				reply["icmp_seq"] = number(m[2], raw)
 			case strings.Contains(line, " bytes from ") && !pingDetail.MatchString(line):
+				if !o.buffered {
+					return invalid
+				}
 				reply = object{"type": "unparsable_line", "unparsed_line": line}
 			case pingDetail.MatchString(line):
 				m := pingDetail.FindStringSubmatch(line)
 				kind, _, _ := strings.Cut(strings.ToLower(m[3]), "(")
 				kind, _, _ = strings.Cut(kind, " mtu =")
-				kind, _, _ = strings.Cut(kind, ":")
+				if o.buffered || strings.Contains(kind, "bad code:") {
+					kind, _, _ = strings.Cut(kind, ":")
+				} else {
+					kind = strings.ReplaceAll(kind, ":", "")
+				}
 				kind = strings.ReplaceAll(strings.TrimSpace(strings.ReplaceAll(kind, ",", "")), " ", "_")
 				switch kind {
-				case "destination_host_unreachable", "time_to_live_exceeded", "frag_needed_and_df_set", "redirect_type_of_service_and_host", "destination_host_unreachable_for_type_of_service", "communication_prohibited_by_filter", "no_route_to_destination", "destination_administratively_unreachable", "destination_unreachable_beyond_scope", "packet_too_big", "destination_unreachable_bad_code":
+				case "destination_host_unreachable", "time_to_live_exceeded", "frag_needed_and_df_set", "redirect_type_of_service_and_host", "destination_host_unreachable_for_type_of_service", "communication_prohibited_by_filter", "no_route_to_destination", "destination_administratively_unreachable", "destination_unreachable_beyond_scope", "packet_too_big", "destination_unreachable_bad_code", "destination_unreachable_address_unreachable", "destination_unreachable_no_route", "time_exceeded_hop_limit":
+					if !o.buffered {
+						if !bsd {
+							return invalid
+						}
+						reply = object{"type": kind, "response_ip": m[2], "response_bytes": number(m[1], raw), "destination_ip": dest}
+						break
+					}
 					detail = reply
 					detail["type"] = kind
 					detail["response_ip"] = m[2]
 					detail["response_bytes"] = number(m[1], raw)
 					continue
 				default:
+					if !o.buffered {
+						return invalid
+					}
 					reply = object{"type": "unparsable_line", "unparsed_line": line}
 				}
 			default:
@@ -302,6 +354,8 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 			} else if section == "ops" && len(f) == 2 {
 				current["ops_sec"] = rate(f[0], raw)
 				current["rpc_bklog"] = rate(f[1], raw)
+			} else if section == "ops" && !o.buffered {
+				return invalid
 			} else if section != "" && section != "ops" && len(f) >= 7 && strings.HasPrefix(f[4], "(") {
 				row := map[string]any{"ops_sec": rate(f[0], raw), "kb_sec": rate(f[1], raw), "kb_op": rate(f[2], raw), "retrans": number(f[3], raw), "retrans_percent": rate(strings.Trim(f[4], "()%"), raw), "avg_rtt_ms": rate(f[5], raw), "avg_exe_ms": rate(f[6], raw)}
 				if len(f) > 7 {

@@ -15,7 +15,7 @@ import (
 
 var traceHeader = regexp.MustCompile("^traceroute6? to (\\S+) +\\(([^)]+)\\)(?: from [^,]+)?, (?:\\S+ )?(\\d+) hops max, (\\d+) byte packets")
 
-func streamTrace(ctx context.Context, r io.Reader, raw bool, emit func(Record) error) error {
+func streamTrace(ctx context.Context, r io.Reader, raw, buffered bool, emit func(Record) error) error {
 	scanner := bufio.NewScanner(contextReader{ctx, r})
 	scanner.Buffer(nil, 1<<20)
 	seen := false
@@ -28,7 +28,13 @@ func streamTrace(ctx context.Context, r io.Reader, raw bool, emit func(Record) e
 		if line == "" {
 			continue
 		}
-		if !seen {
+		if !seen || !buffered && traceHeader.MatchString(line) {
+			if pending != nil {
+				if err := emit(Record{Data: pending}); err != nil {
+					return err
+				}
+				pending = nil
+			}
 			if strings.HasPrefix(line, "traceroute") && !traceHeader.MatchString(line) {
 				continue
 			}
@@ -43,8 +49,10 @@ func streamTrace(ctx context.Context, r io.Reader, raw bool, emit func(Record) e
 			if m != nil {
 				header["destination_ip"], header["destination_name"], header["max_hops"], header["data_bytes"] = m[2], m[1], number(m[3], raw), number(m[4], raw)
 			}
-			if err := emit(Record{Data: header}); err != nil {
-				return err
+			if m != nil || buffered {
+				if err := emit(Record{Data: header}); err != nil {
+					return err
+				}
 			}
 			seen = true
 			if m != nil {
@@ -112,7 +120,7 @@ func streamTrace(ctx context.Context, r io.Reader, raw bool, emit func(Record) e
 func trace(ctx context.Context, b []byte, o Options) (any, error) {
 	result := map[string]any{}
 	hops := []any{}
-	err := streamTrace(ctx, bytes.NewReader(b), o.Raw, func(r Record) error {
+	err := streamTrace(ctx, bytes.NewReader(b), o.Raw, true, func(r Record) error {
 		row := r.Data.(map[string]any)
 		kind := row["type"]
 		delete(row, "type")

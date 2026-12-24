@@ -49,7 +49,7 @@ func capture(name string) Parser {
 			}
 			rows = append(rows, item)
 			return nil
-		}, WithRaw(o.Raw), WithLocation(o.Location))
+		}, func(opts *Options) { opts.buffered = true }, WithRaw(o.Raw), WithLocation(o.Location))
 		if err != nil {
 			return nil, err
 		}

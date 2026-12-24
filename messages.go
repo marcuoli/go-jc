@@ -69,7 +69,7 @@ func streamMessages(ctx context.Context, name string, r io.Reader, o Options, em
 var gitOne = regexp.MustCompile("^[a-f0-9]{7,64} ")
 var gitSummary = regexp.MustCompile("^(\\d+) files? changed")
 var gitChange = regexp.MustCompile("(\\d+) (insertion|deletion)")
-var gitStat = regexp.MustCompile("^ (.+) +\\| +(\\d+|Bin)(?: |$)")
+var gitStat = regexp.MustCompile(`^ (.+) *\| *(\S+)`)
 var gitNumbers = regexp.MustCompile("^([0-9-]+)\\t([0-9-]+)\\t(.+)$")
 var gitPath = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"")
 
@@ -110,7 +110,7 @@ func commitRecord(block string, o Options) (any, error) {
 		}
 		change := object{}
 		path := ""
-		if m := gitStat.FindStringSubmatch(line); m != nil {
+		if m := gitStat.FindStringSubmatch(line); m != nil && !strings.HasPrefix(line, "    ") {
 			if len(fileStats) > 0 && fileStats[0]["insertions"] != nil {
 				continue
 			}
@@ -223,6 +223,10 @@ func mailRecord(block string, raw bool, loc *time.Location) (any, error) {
 	for _, line := range strings.Split(head, "\n") {
 		if len(headers) > 0 && (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")) {
 			h := headers[len(headers)-1]
+			if raw {
+				h["value"] += "\n" + line
+				continue
+			}
 			h["value"] = strings.TrimSpace(h["value"] + " " + strings.TrimSpace(line))
 			continue
 		}
@@ -287,7 +291,11 @@ func cef(line string, raw bool, loc *time.Location) map[string]any {
 			continue
 		}
 		if s[i] == '|' {
-			parts = append(parts, cefEscape.Replace(s[start:i]))
+			field := s[start:i]
+			if !raw {
+				field = cefEscape.Replace(field)
+			}
+			parts = append(parts, field)
 			start = i + 1
 		}
 	}
@@ -307,7 +315,10 @@ func cef(line string, raw bool, loc *time.Location) map[string]any {
 			end = keys[i+1][0]
 		}
 		key := ext[index[4]:index[5]]
-		v := strings.TrimSpace(ext[index[1]:end])
+		v := ext[index[1]:end]
+		if !raw {
+			v = strings.TrimSpace(v)
+		}
 		bad := -1
 		for j := 0; j < len(v); j++ {
 			if v[j] == '\\' {
@@ -320,21 +331,36 @@ func cef(line string, raw bool, loc *time.Location) map[string]any {
 		}
 		if bad >= 0 {
 			if bad > 0 && !strings.Contains(v[:bad], "=") && bad+1 < len(v) {
-				key = strings.TrimLeft(v[:bad], "\"")
+				key = v[:bad]
+				if !raw {
+					key = strings.TrimLeft(key, "\"")
+				}
 				v = v[bad+1:]
 			} else if strings.HasPrefix(v, "\"") {
 				key = v[1:bad]
+				if raw {
+					key = v[:bad]
+				}
 				v = v[bad+1:]
 			} else if j := strings.LastIndexByte(v[:bad], '='); j >= 0 {
-				key = strings.ReplaceAll(v[j+1:bad], "&", "_")
+				key = v[j+1 : bad]
+				if !raw {
+					key = strings.ReplaceAll(key, "&", "_")
+				}
 				v = v[bad+1:]
 			} else {
 				continue
 			}
 		}
 		if key != "" {
-			key = strings.NewReplacer(".", "_", "-", "_", "/", "_").Replace(key)
-			row[key] = cefEscape.Replace(v)
+			if !raw {
+				key = strings.NewReplacer(".", "_", "-", "_", "/", "_").Replace(key)
+			}
+			if raw {
+				row[key] = v
+			} else {
+				row[key] = cefEscape.Replace(v)
+			}
 		}
 	}
 	if !raw {

@@ -199,7 +199,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 		}
 		return status
 	}
-	if strings.HasSuffix(parser, "-s") {
+	if strings.HasSuffix(parser, "-s") && parser != "airport-s" {
 		if err := jc.Stream(ctx, parser, in, func(r jc.Record) error {
 			if meta || recoverLine {
 				bounds.annotate(parser, r.Data, meta, recoverLine)

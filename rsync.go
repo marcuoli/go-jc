@@ -84,7 +84,7 @@ func streamRsync(ctx context.Context, r io.Reader, o Options, emit func(Record) 
 			row["date"] = log[1]
 			row["time"] = log[2]
 			row["process"] = number(log[3], o.Raw)
-			if !o.Raw && row["type"] == "file" {
+			if !o.Raw && (!o.buffered || row["type"] == "file") {
 				if ts, e := time.ParseInLocation("2006/01/02 15:04:05", log[1]+" "+log[2], o.Location); e == nil {
 					row["epoch"] = ts.Unix()
 				}
@@ -149,7 +149,7 @@ func streamRsync(ctx context.Context, r io.Reader, o Options, emit func(Record) 
 				if key == "total_created_files" {
 					k = "created_" + k
 				}
-				summary[k+"_files"] = value(c[2], false)
+				summary[k+"_files"] = value(strings.TrimSuffix(c[2], ","), false)
 			}
 		}
 	}

@@ -82,6 +82,14 @@ func performance(ctx context.Context, name string, r io.Reader, opts Options, em
 				}
 			}
 		case "pidstat-s":
+			if !opts.buffered && f[0] != "#" {
+				if len(columns) == 0 {
+					continue
+				}
+				if strings.Trim(f[0], "0123456789") != "" {
+					return fmt.Errorf("invalid pidstat time on line %d", line)
+				}
+			}
 			if f[0] == "#" && f[len(f)-1] != "Command" {
 				continue
 			}
@@ -192,12 +200,16 @@ func lsRecord(m []string, o Options) object {
 		}
 	}
 	if m[8] == "?" {
+		row["size"], row["links"] = nil, nil
 		row["date"], row["owner"], row["group"] = nil, nil, nil
 	} else if !o.Raw && strings.Contains("0123456789-", m[8][:1]) {
 		row["epoch"], row["epoch_utc"] = nil, nil
 		if stamp, e := time.ParseInLocation("2006-01-02 15:04", m[8], o.Location); e == nil {
 			row["epoch"] = stamp.Unix()
 		} else if stamp, e := time.Parse("2006-01-02 15:04:05 -0700", m[8]); e == nil {
+			if !o.buffered {
+				stamp = time.Date(stamp.Year(), stamp.Month(), stamp.Day(), stamp.Hour(), stamp.Minute(), stamp.Second(), 0, o.Location)
+			}
 			row["epoch"] = stamp.Unix()
 		}
 	}
@@ -273,6 +285,9 @@ func streamLS(ctx context.Context, r io.Reader, o Options, emit func(Record) err
 			continue
 		}
 		m := lsEntry.FindStringSubmatch(line)
+		if !o.buffered && (!long || m == nil && lsTotal.MatchString(line)) {
+			return fmt.Errorf("expected an ls -l record")
+		}
 		if !long {
 			m = nil
 		}
@@ -305,7 +320,7 @@ func streamLS(ctx context.Context, r io.Reader, o Options, emit func(Record) err
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if blanks > 0 && pending != nil && long {
+	if o.buffered && blanks > 0 && pending != nil && long {
 		pending["filename"] = asText(pending["filename"]) + strings.Repeat("\n", blanks)
 	}
 	return flush()

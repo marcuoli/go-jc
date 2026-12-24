@@ -63,6 +63,9 @@ func logEntry(name, line string, raw bool, loc *time.Location) map[string]any {
 			}
 		}
 		result["structured_data"] = sd
+		if raw && sd != nil {
+			result["structured_data"] = strings.TrimSuffix(m[8], " "+msg)
+		}
 		if !raw {
 			if m[3] == "-" {
 				return result

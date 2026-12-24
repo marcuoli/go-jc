@@ -22,7 +22,7 @@ var native = map[string]Parser{
 	"ss":    parseSS,
 	"ls":    capture("ls"), "stat": capture("stat"), "ping": capture("ping"), "rsync": capture("rsync"), "top": capture("top"),
 	"uname": clockData("uname"), "date": clockData("date"), "timedatectl": clockData("timedatectl"), "uptime": clockData("uptime"), "ver": versionText, "sfdisk": disks,
-	"cksum": simpleOutput("cksum"), "xprop": xProperties, "systeminfo": windowsInfo, "lpstat": printers, "getfacl": aclEntries, "ldd": linkedLibraries, "efibootmgr": efiBoot, "gpg": simpleOutput("gpg"), "last": parseLast, "who": parseWho, "udevadm": simpleOutput("udevadm"),
+	"cksum": simpleOutput("cksum"), "xprop": xProperties, "airport": airportInfo, "airport-s": airportScan, "systeminfo": windowsInfo, "lpstat": printers, "getfacl": aclEntries, "ldd": linkedLibraries, "efibootmgr": efiBoot, "gpg": simpleOutput("gpg"), "last": parseLast, "who": parseWho, "udevadm": simpleOutput("udevadm"),
 	"lspci": simpleOutput("lspci"), "hciconfig": simpleOutput("hciconfig"), "bluetoothctl": simpleOutput("bluetoothctl"),
 	"x509-cert": documents("x509-cert"), "x509-csr": documents("x509-csr"), "x509-crl": documents("x509-crl"),
 	"acpi": deviceRows("acpi"), "ansible-list-tags": ansible, "apachectl": apache, "apt-get-sqq": deviceRows("apt-get-sqq"),
@@ -234,7 +234,7 @@ func table(name string) Parser {
 		rows := []any{}
 		// Buffered log readers collect every malformed row for ParseReader's
 		// partial result. Only mpstat needs to reject a shifted column here.
-		err := Stream(ctx, name+"-s", bytes.NewReader(b), func(r Record) error { rows = append(rows, r.Data); return nil }, WithRaw(o.Raw), WithLocation(o.Location), WithStrict(name == "mpstat" && o.Strict))
+		err := Stream(ctx, name+"-s", bytes.NewReader(b), func(r Record) error { rows = append(rows, r.Data); return nil }, WithRaw(o.Raw), WithLocation(o.Location), func(opts *Options) { opts.buffered = true }, WithStrict(name == "mpstat" && o.Strict))
 		return rows, err
 	}
 }
@@ -253,7 +253,7 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 	case "ls-s":
 		return streamLS(ctx, r, options(opts), emit)
 	case "traceroute-s":
-		return streamTrace(ctx, r, options(opts).Raw, emit)
+		return streamTrace(ctx, r, options(opts).Raw, false, emit)
 	case "git-log-s", "mbox-s":
 		return streamMessages(ctx, name, r, options(opts), emit)
 	case "syslog-s", "syslog-bsd-s", "clf-s", "cef-s":

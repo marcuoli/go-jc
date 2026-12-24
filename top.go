@@ -85,11 +85,37 @@ func topProcess(columns, f []string, raw bool) map[string]any {
 	}
 	return row
 }
+
+// top aligns values at both edges. Work from the right to avoid
+// splitting a command or environment value that contains spaces.
+func rawTopProcess(columns []string, spans [][]int, line string) object {
+	offsets := displayColumns(line)
+	end := len(line)
+	row := object{}
+	for i := len(columns) - 1; i >= 0; i-- {
+		start := 0
+		if i > 0 {
+			if spans[i][0] >= len(offsets) {
+				row[columns[i]] = nil
+				continue
+			}
+			start = min(end, offsets[min(len(offsets)-1, spans[i][0])])
+			for start > 0 && line[start-1] != ' ' && line[start-1] != '\t' {
+				start--
+			}
+		}
+		row[columns[i]] = nullable(strings.TrimSpace(line[start:end]))
+		end = max(0, start-1)
+	}
+	return row
+}
+
 func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) error) error {
 	scanner := bufio.NewScanner(contextReader{ctx, r})
 	scanner.Buffer(nil, 4<<20)
 	var row map[string]any
 	var columns []string
+	var spans [][]int
 	for n := 1; scanner.Scan(); n++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -100,7 +126,7 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 		}
 		line := strings.Join(f, " ")
 		invalid := fmt.Errorf("unsupported top layout at line %d", n)
-		if f[0] == "top" {
+		if f[0] == "top" && (columns == nil || topHeader.MatchString(line)) {
 			if row != nil {
 				if err := emit(Record{Data: row}); err != nil {
 					return err
@@ -126,12 +152,17 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 		if row == nil {
 			return invalid
 		}
-		if f[0] == "PID" {
+		if columns == nil && (f[0] == "PID" || f[0] == "COMMAND") {
 			columns = f
+			spans = columnWord.FindAllStringIndex(scanner.Text(), -1)
 			row["processes"] = []any{}
 			continue
 		}
 		if columns != nil {
+			if raw && len(spans) == len(columns) {
+				row["processes"] = append(row["processes"].([]any), rawTopProcess(columns, spans, scanner.Text()))
+				continue
+			}
 			if len(f) < len(columns) {
 				return invalid
 			}
@@ -157,6 +188,13 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 				}
 				f[j] = strings.Join(f[j:end], " ")
 				f = append(f[:j+1], f[end:]...)
+			}
+			if !raw {
+				for i, k := range columns {
+					if k == "S" && procStates[f[i]] == "" {
+						return invalid
+					}
+				}
 			}
 			row["processes"] = append(row["processes"].([]any), topProcess(columns, f, raw))
 			continue

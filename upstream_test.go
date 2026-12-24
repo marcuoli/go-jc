@@ -64,7 +64,8 @@ func TestUpstreamPairs(t *testing.T) {
 	pattern := regexp.MustCompile("fixtures/[^'\"\\n]+[.]out")
 	discovered, matched, checked := 0, 0, 0
 	claimed := map[string]bool{}
-	for _, p := range jc.Catalog() {
+	parsers := append(jc.Catalog(), jc.ParserInfo{Name: "airport", Argument: "--airport"}, jc.ParserInfo{Name: "airport_s", Argument: "--airport-s"})
+	for _, p := range parsers {
 		if p.Streaming {
 			continue
 		}
@@ -164,10 +165,10 @@ func TestUpstreamPairs(t *testing.T) {
 		}
 	}
 	t.Logf("matched %d of %d upstream pairs screened", matched, checked)
-	if len(claimed) != 1263 {
-		t.Errorf("expected 1263 distinct input paths, got %d", len(claimed))
+	if len(claimed) != 1265 {
+		t.Errorf("expected 1265 distinct input paths, got %d", len(claimed))
 	}
-	if discovered != 1271 {
-		t.Fatalf("jc %s: discovered %d fixture pairs, want 1271", jc.ReferenceVersion, discovered)
+	if discovered != 1273 {
+		t.Fatalf("jc %s: discovered %d fixture pairs, want 1273", jc.ReferenceVersion, discovered)
 	}
 }
