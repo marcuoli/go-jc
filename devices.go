@@ -12,7 +12,7 @@ import (
 var batteryLine = regexp.MustCompile("^Battery ([0-9]+): ([^,]+), ([0-9]+)%(?:, ([0-9:]+) (?:remaining|until charged))?")
 var playLine = regexp.MustCompile("^play #([0-9]+) \\(([^)]+)\\): (.*?) *TAGS: \\[(.*)\\]")
 var hostLine = regexp.MustCompile("^([^ ]+):([0-9]+) +([^ ]+) +\\((.+):([0-9]+)\\)")
-var aptLine = regexp.MustCompile("^(Inst|Conf|Remv) (\\S+)(?: \\[([^]]+)\\])?(?: \\(([^()]+?) \\[([^]]+)\\]\\))?")
+var aptLine = regexp.MustCompile("^(Inst|Conf|Remv|Purg) (\\S+)(?: \\[([^]]+)\\])?(?: \\(([^()]+?) \\[([^]]+)\\]\\))?")
 var fingerLine = regexp.MustCompile("^(\\S+) +(.+?) +([*]?(?:pts/|tty|con|s[0-9])\\S*) +(?:([0-9:d]+) +)?([A-Za-z]+ +(?:[0-9]+ +)?[0-9:]+) *(.*)$")
 
 func scanNumber(s string) any {
@@ -78,6 +78,7 @@ func deviceRows(name string) Parser {
 		var row map[string]any
 		category := ""
 		element := ""
+		deferred := false
 		for _, line := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -325,19 +326,32 @@ func deviceRows(name string) Parser {
 					row["active"] = f[1] == "*"
 				}
 			case "apt-get-sqq":
+				if strings.Contains(s, "deferred due to phasing:") {
+					deferred = true
+					continue
+				}
+				if deferred && strings.HasPrefix(line, " ") {
+					for _, pkg := range strings.Fields(line) {
+						rows = append(rows, object{"package": pkg, "operation": "defer", "proposed_pkg_ver": nil, "existing_pkg_ver": nil, "origins": []string{}, "architecture": nil, "broken": nil})
+					}
+					continue
+				}
+				deferred = false
 				m := aptLine.FindStringSubmatch(s)
 				if m == nil {
 					continue
 				}
 				op := m[1]
 				if !o.Raw {
-					op = map[string]string{"Inst": "unpack", "Conf": "configure", "Remv": "remove"}[op]
+					op = map[string]string{"Inst": "unpack", "Conf": "configure", "Remv": "remove", "Purg": "purge"}[op]
 				}
-				origins := strings.Fields(m[4])
-				if len(origins) > 0 {
-					origins = origins[1:]
+				proposal, existing, _ := strings.Cut(m[4], ", ")
+				existing, _, _ = strings.Cut(existing, ", ")
+				origins := []string{}
+				if _, origin, ok := strings.Cut(m[4], " "); ok {
+					origins = strings.Split(origin, ", ")
 				}
-				row = map[string]any{"operation": op, "package": m[2], "existing_pkg_ver": nullable(m[3]), "proposed_pkg_ver": nullable(m[4]), "architecture": nullable(m[5]), "origins": origins, "broken": nil}
+				row = object{"operation": op, "package": m[2], "existing_pkg_ver": nullable(existing), "proposed_pkg_ver": nullable(proposal), "architecture": nullable(m[5]), "origins": origins, "broken": nullable(m[3])}
 			}
 			rows = append(rows, row)
 		}

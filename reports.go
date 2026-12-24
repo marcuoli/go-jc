@@ -14,7 +14,11 @@ func tags(s string) []string {
 	if s == "" {
 		return []string{}
 	}
-	return strings.Split(s, ", ")
+	parts := strings.Split(s, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
 }
 func ansible(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
@@ -32,7 +36,7 @@ func ansible(ctx context.Context, b []byte, o Options) (any, error) {
 				book = map[string]any{"playbook": nil, "plays": []any{}}
 				rows = append(rows, book)
 			}
-			play = map[string]any{"number": number(m[1], o.Raw), "hosts": tags(m[2]), "name": m[3], "tags": tags(m[4])}
+			play = map[string]any{"number": number(m[1], o.Raw), "hosts": tags(m[2]), "name": strings.TrimSpace(m[3]), "tags": tags(m[4])}
 			book["plays"] = append(book["plays"].([]any), play)
 		} else if strings.HasPrefix(s, "TASK TAGS:") && play != nil {
 			play["task_tags"] = tags(strings.Trim(s[10:], " []"))

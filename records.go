@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -148,7 +149,11 @@ func records(name string) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
 		rows := []any{}
 		obj := map[string]any{}
-		brewType := "formula"
+		brewType := ""
+		if name == "brew-search" && strings.Contains(strings.TrimSpace(string(b)), "\n\n") {
+			brewType = "formula"
+		}
+		matchedHost := ""
 		lastLine := ""
 		for i, line := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
@@ -168,6 +173,13 @@ func records(name string) Parser {
 			}
 			original := strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t")
 			line = strings.TrimSpace(line)
+			if name == "known-hosts" && strings.HasPrefix(line, "# Host ") {
+				matchedHost, _, _ = strings.Cut(line[7:], " found:")
+				continue
+			}
+			if name == "brew-search" && line == "" && brewType == "formula" {
+				brewType = "cask"
+			}
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
@@ -246,6 +258,11 @@ func records(name string) Parser {
 				if len(parts) < 2 || len(parts[0]) == 0 {
 					return nil, bad
 				}
+				for j, p := range parts {
+					if decoded, err := strconv.Unquote(p); err == nil {
+						parts[j] = decoded
+					}
+				}
 				status := parts[0]
 				row["status"] = status
 				row["path"] = parts[len(parts)-1]
@@ -259,7 +276,7 @@ func records(name string) Parser {
 				}
 				if !o.Raw {
 					row["status"] = status[:1]
-					row["status_description"] = nullable(map[string]string{"A": "Added", "D": "Deleted", "M": "Modified", "R": "Renamed", "C": "Copied", "U": "Unmerged", "T": "Type Changed"}[status[:1]])
+					row["status_description"] = nullable(map[string]string{"A": "Added", "D": "Deleted", "M": "Modified", "R": "Renamed", "C": "Copied", "U": "Unmerged", "T": "Type changed"}[status[:1]])
 				}
 			case "brew-search":
 				if strings.HasPrefix(line, "==>") {
@@ -270,8 +287,12 @@ func records(name string) Parser {
 					}
 					continue
 				}
-				row["name"] = line
-				row["type"] = brewType
+				for _, pkg := range f {
+					if pkg != "✔" {
+						rows = append(rows, object{"name": pkg, "type": nullable(brewType)})
+					}
+				}
+				continue
 			case "jobs":
 				if len(f) < 3 {
 					return nil, bad
@@ -413,41 +434,74 @@ func records(name string) Parser {
 					}
 				}
 			case "known-hosts", "authorized-keys":
+				rest := original
+				field := func() string {
+					quoted := false
+					for i := 0; i < len(rest); i++ {
+						if rest[i] == '\\' && i+1 < len(rest) && rest[i+1] == '"' {
+							i++
+							continue
+						}
+						if rest[i] == '"' {
+							quoted = !quoted
+						}
+						if !quoted && (rest[i] == ' ' || rest[i] == '\t') {
+							v := rest[:i]
+							rest = strings.TrimLeft(rest[i:], " \t")
+							return v
+						}
+					}
+					v := rest
+					rest = ""
+					return v
+				}
+				first := field()
 				if name == "known-hosts" {
 					row["marker"] = nil
-					row["matched_host"] = nil
-					if strings.HasPrefix(f[0], "@") {
-						row["marker"] = f[0]
-						f = f[1:]
+					row["matched_host"] = nullable(matchedHost)
+					if strings.HasPrefix(first, "@") {
+						row["marker"] = first
+						first = field()
 					}
-					if len(f) < 3 {
-						return nil, bad
-					}
-					row["hosts"] = f[0]
+					row["hosts"] = first
 					if !o.Raw {
-						row["hosts"] = strings.Split(f[0], ",")
-						row["hashed"] = strings.HasPrefix(f[0], "|")
+						row["hosts"] = strings.Split(first, ",")
+						row["hashed"] = strings.HasPrefix(first, "|")
 					}
-					f = f[1:]
+					first = field()
 				} else {
 					row["options"] = nil
-					if !o.Raw {
-						row["options"] = []string{}
-					}
-					if !strings.HasPrefix(f[0], "ssh-") && !strings.HasPrefix(f[0], "ecdsa-") && !strings.HasPrefix(f[0], "sk-") {
-						row["options"] = f[0]
-						if !o.Raw {
-							row["options"] = strings.Split(f[0], ",")
+					options := []string{}
+					if !strings.HasPrefix(first, "ssh-") && !strings.HasPrefix(first, "rsa-") && !strings.HasPrefix(first, "ecdsa-") && !strings.HasPrefix(first, "sk-") && !strings.HasPrefix(first, "webauthn-") && (!strings.Contains(first, "@") || strings.ContainsAny(first, ",=")) {
+						row["options"] = first
+						start := 0
+						quoted := false
+						for i := 0; i < len(first); i++ {
+							if first[i] == '\\' && i+1 < len(first) && first[i+1] == '"' {
+								i++
+								continue
+							}
+							if first[i] == '"' {
+								quoted = !quoted
+							}
+							if !quoted && first[i] == ',' {
+								options = append(options, first[start:i])
+								start = i + 1
+							}
 						}
-						f = f[1:]
+						options = append(options, first[start:])
+						first = field()
+					}
+					if !o.Raw {
+						row["options"] = options
 					}
 				}
-				if len(f) < 2 {
-					return nil, bad
+				if rest == "" {
+					continue
 				}
-				row["type"] = f[0]
-				row["key"] = f[1]
-				row["comment"] = nullable(strings.Join(f[2:], " "))
+				row["type"] = first
+				row["key"] = field()
+				row["comment"] = nullable(rest)
 			}
 			rows = append(rows, row)
 		}

@@ -142,8 +142,6 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 		}
 	}
 	switch name {
-	case "ldd":
-		return []any{object{"file": nil, "dependencies": rows, "version_info": []any{}}}
 	case "systeminfo":
 		result := object{}
 		for _, item := range rows {

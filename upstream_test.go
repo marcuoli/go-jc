@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"reflect"
 	"regexp"
 	"strings"
@@ -62,17 +63,40 @@ func TestUpstreamPairs(t *testing.T) {
 	base := "jc-" + jc.ReferenceVersion + "/tests/"
 	pattern := regexp.MustCompile("fixtures/[^'\"\\n]+[.]out")
 	discovered, matched, checked := 0, 0, 0
+	claimed := map[string]bool{}
 	for _, p := range jc.Catalog() {
 		if p.Streaming {
 			continue
 		}
 		name := strings.TrimPrefix(p.Argument, "--")
 		source, e := fs.ReadFile(z, base+"test_"+p.Name+".py")
-		if e != nil {
-			continue
+		if e != nil && !os.IsNotExist(e) {
+			t.Fatal(e)
 		}
 		seen := map[string]bool{}
-		for _, path := range pattern.FindAllString(string(source), -1) {
+		paths := pattern.FindAllString(string(source), -1)
+		// Upstream also discovers cases by parser prefix at runtime.
+		for _, entry := range z.File {
+			if !strings.HasPrefix(entry.Name, base+"fixtures/") || !strings.HasSuffix(entry.Name, ".out") {
+				continue
+			}
+			stem := strings.TrimSuffix(path.Base(entry.Name), ".out")
+			prefix, _, automatic := strings.Cut(stem, "--")
+			match := automatic && prefix == p.Name
+			if !automatic {
+				for _, alias := range map[string][]string{
+					"rpm_qi": {"rpm-qi", "rpm-qai"}, "proc": {"proc-pid-", "net_netstat-"}, "ping": {"ping6-"}, "findmnt": {"findmnt-"}, "ldd": {"ldd-"}, "amixer": {"amixer-"}, "dpkg_l": {"dpkg-l"}, "systeminfo": {"systeminfo"}, "net_user": {"net_user."}, "ipconfig": {"ipconfig"}, "wg_show": {"wg_show"},
+				}[p.Name] {
+					if strings.HasPrefix(stem, alias) {
+						match = true
+					}
+				}
+			}
+			if match {
+				paths = append(paths, strings.TrimPrefix(entry.Name, base))
+			}
+		}
+		for _, path := range paths {
 			if seen[path] {
 				continue
 			}
@@ -85,6 +109,7 @@ func TestUpstreamPairs(t *testing.T) {
 			if e != nil || !json.Valid(want) {
 				continue
 			}
+			claimed[path] = true
 			discovered++
 			t.Run(name+"/"+path, func(t *testing.T) {
 				checked++
@@ -92,7 +117,7 @@ func TestUpstreamPairs(t *testing.T) {
 				// These captures use Pacific wall time. Apply the historical
 				// DST offset without changing the host timezone.
 				switch name {
-				case "upower", "ipconfig", "mdadm", "vmstat", "ls", "git-log", "dig", "last", "stat", "rsync", "dir", "who", "date", "syslog", "cef", "certbot", "tune2fs", "mbox", "timedatectl":
+				case "rpm-qi", "upower", "ipconfig", "mdadm", "vmstat", "ls", "git-log", "dig", "last", "stat", "rsync", "dir", "who", "date", "syslog", "cef", "certbot", "tune2fs", "mbox", "timedatectl":
 					loc, e := time.LoadLocation("America/Los_Angeles")
 					if e != nil {
 						t.Fatal(e)
@@ -118,7 +143,10 @@ func TestUpstreamPairs(t *testing.T) {
 		}
 	}
 	t.Logf("matched %d of %d upstream pairs screened", matched, checked)
-	if discovered != 1063 {
-		t.Fatalf("jc %s: discovered %d fixture pairs, want 1063", jc.ReferenceVersion, discovered)
+	if len(claimed) != 1263 {
+		t.Errorf("expected 1263 distinct input paths, got %d", len(claimed))
+	}
+	if discovered != 1271 {
+		t.Fatalf("jc %s: discovered %d fixture pairs, want 1271", jc.ReferenceVersion, discovered)
 	}
 }

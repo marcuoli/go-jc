@@ -221,7 +221,32 @@ func parseEmail(_ context.Context, b []byte, _ Options) (any, error) {
 	user, plus, _ := strings.Cut(local, "+")
 	return map[string]any{"local": local, "username": user, "local_plus_suffix": nullable(plus), "display_name": nullable(a.Name), "domain": domain}, nil
 }
+func windowsPath(s string) bool {
+	return len(s) >= 3 && s[1] == ':' && (s[2] == '\\' || s[2] == '/') || strings.HasPrefix(s, "\\\\") || strings.HasPrefix(s, "%") && strings.Contains(s, "\\")
+}
 func pathData(s string) any {
+	if windowsPath(s) {
+		s = strings.ReplaceAll(s, "/", "\\")
+		if len(s) > 3 {
+			s = strings.TrimRight(s, "\\")
+		}
+		parts := strings.Split(strings.TrimRight(s, "\\"), "\\")
+		if strings.HasPrefix(s, "\\\\") && len(parts) >= 4 {
+			parts = append([]string{strings.Join(parts[:4], "\\") + "\\"}, parts[4:]...)
+		} else if strings.HasSuffix(parts[0], ":") {
+			parts[0] += "\\"
+		}
+		name := parts[len(parts)-1]
+		parent := strings.Join(parts[:len(parts)-1], "\\")
+		if len(parts) > 2 {
+			parent = strings.TrimSuffix(parts[0], "\\") + "\\" + strings.Join(parts[1:len(parts)-1], "\\")
+		}
+		ext := path.Ext(name)
+		if ext == name {
+			ext = ""
+		}
+		return object{"path": s, "parent": parent, "filename": name, "stem": strings.TrimSuffix(name, ext), "extension": strings.TrimPrefix(ext, "."), "path_list": parts}
+	}
 	name := path.Base(s)
 	ext := path.Ext(name)
 	if ext == name {
@@ -238,7 +263,11 @@ func parsePath(_ context.Context, b []byte, _ Options) (any, error) {
 }
 func parsePaths(_ context.Context, b []byte, _ Options) (any, error) {
 	paths := []any{}
-	for _, s := range strings.Split(strings.TrimSpace(string(b)), ":") {
+	sep := ":"
+	if windowsPath(strings.TrimSpace(string(b))) {
+		sep = ";"
+	}
+	for _, s := range strings.Split(strings.TrimSpace(string(b)), sep) {
 		paths = append(paths, pathData(s))
 	}
 	return paths, nil

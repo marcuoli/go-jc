@@ -176,14 +176,17 @@ func wireguard(ctx context.Context, b []byte, o Options) (any, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		f := strings.Split(strings.TrimSpace(s), "\t")
-		if len(f) == 1 && f[0] == "" {
+		f := strings.Fields(s)
+		if len(f) == 0 {
 			continue
 		}
 		if len(f) == 5 {
 			row := map[string]any{"device": f[0], "private_key": f[1], "public_key": f[2], "listen_port": number(f[3], false), "fwmark": nil, "peers": []any{}}
 			if f[4] != "off" {
 				row["fwmark"] = f[4]
+				if n, e := strconv.ParseUint(f[4], 0, 64); e == nil {
+					row["fwmark"] = n
+				}
 			}
 			if o.Raw {
 				row["peers"] = map[string]any{}
@@ -197,6 +200,12 @@ func wireguard(ctx context.Context, b []byte, o Options) (any, error) {
 			return nil, errors.New("expected wg show all dump layout")
 		}
 		peer := map[string]any{"endpoint": f[3], "allowed_ips": strings.Split(f[4], ","), "latest_handshake": number(f[5], false), "transfer_rx": number(f[6], false), "transfer_sx": number(f[7], false), "persistent_keepalive": number(f[8], false)}
+		if f[3] == "(none)" {
+			peer["endpoint"] = nil
+		}
+		if f[4] == "(none)" {
+			peer["allowed_ips"] = []string{}
+		}
 		if f[8] == "off" {
 			peer["persistent_keepalive"] = -1
 		}

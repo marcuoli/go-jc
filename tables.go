@@ -131,7 +131,15 @@ func upsc(ctx context.Context, b []byte, o Options) (any, error) {
 		if !ok {
 			return nil, fmt.Errorf("invalid UPS attribute at line %d", i+1)
 		}
-		values[strings.ReplaceAll(key, ".", "_")] = decimal(strings.TrimSpace(v), o.Raw)
+		field := strings.ReplaceAll(key, ".", "_")
+		v = strings.TrimSpace(v)
+		values[field] = number(v, o.Raw)
+		if fmt.Sprint(values[field]) != v {
+			values[field] = v
+		}
+		if strings.Contains(v, ".") && fmt.Sprint(rate(v, false)) == v {
+			values[field] = rate(v, o.Raw)
+		}
 	}
 	return values, nil
 }

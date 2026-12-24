@@ -248,7 +248,7 @@ func nft(ctx context.Context, b []byte, o Options) (any, error) {
 						}
 						block["devices"] = devices
 					case "priority":
-						block[label] = number(strings.Join(append([]string{value}, tokens...), " "), o.Raw)
+						block[label] = strings.Join(append([]string{value}, tokens...), " ")
 						tokens = nil
 					default:
 						block[label] = value
