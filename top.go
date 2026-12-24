@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-var topHeader = regexp.MustCompile("^top - (\\S+) up (.+), (\\d+) users?, load average: ([0-9.]+), ([0-9.]+), ([0-9.]+)$")
-var durationFields = regexp.MustCompile("^(?:(\\d+) days?, )?(?:(\\d+):)?(\\d+)(?: min)?$")
+var topHeader = regexp.MustCompile("^top - (\\S+) up (.+), (\\d+) users?, load averages?: ([0-9.]+),? ([0-9.]+),? ([0-9.]+)$")
+var durationFields = regexp.MustCompile("^(?:(\\d+) days?, )?(?:(\\d+):)?(\\d+)(?: mins?)?$")
 var topValues = regexp.MustCompile("[0-9]+(?:[.][0-9]+)?")
 var procColumns = map[string]string{"PID": "pid", "USER": "user", "PR": "priority", "NI": "nice", "VIRT": "virtual_mem", "RES": "resident_mem", "SHR": "shared_mem", "S": "status", "%CPU": "percent_cpu", "%MEM": "percent_mem", "TIME+": "time_hundredths", "COMMAND": "command"}
 var procStates = map[string]string{"S": "sleeping", "R": "running", "D": "uninterruptible sleep", "Z": "zombie", "T": "stopped", "I": "idle"}

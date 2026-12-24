@@ -112,6 +112,7 @@ func clockData(name string) Parser {
 				return nil, errors.New("missing uptime")
 			}
 			if !o.Raw {
+				row["time_second"] = nil
 				for i, v := range strings.Split(asText(row["time"]), ":") {
 					if i < 3 {
 						row[[]string{"time_hour", "time_minute", "time_second"}[i]] = number(v, false)

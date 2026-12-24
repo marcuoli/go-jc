@@ -34,15 +34,7 @@ func adminFields(name string) Parser {
 				continue
 			}
 			switch name {
-			case "time":
-				f := strings.Fields(text)
-				if len(f) == 2 {
-					key := map[string]string{"real": "real_time", "user": "user_time", "sys": "system_time"}[f[0]]
-					if key != "" {
-						root[key] = rate(f[1], o.Raw)
-					}
-				}
-				continue
+
 			case "nsd-control":
 				if strings.HasPrefix(text, "key: ") {
 					key := object{}

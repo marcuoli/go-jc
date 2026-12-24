@@ -30,7 +30,7 @@ var native = map[string]Parser{
 	"iptables": rules, "iw-scan": deviceRows("iw-scan"), "iwconfig": deviceRows("iwconfig"), "nftables": nft,
 	"openvpn": vpnStatus, "prometheus": metrics, "route-print": routePrint, "systemextensionsctl": deviceRows("systemextensionsctl"),
 	"ufw": ufw, "ufw-appinfo": ufwProfile, "veracrypt": deviceRows("veracrypt"), "wg-show": wireguard,
-	"plist": propertyList, "srt": subtitles, "time": adminFields("time"), "pacman": readBlocks("pacman"),
+	"plist": propertyList, "srt": subtitles, "time": parseTiming, "host": parseHost, "pacman": readBlocks("pacman"),
 	"update-alt-gs": records("update-alt-gs"), "update-alt-q": adminFields("update-alt-q"),
 	"needrestart": adminFields("needrestart"), "nsd-control": adminFields("nsd-control"),
 	"postconf": records("postconf"), "php-fpm": adminFields("php-fpm"), "dpkg-l": records("dpkg-l"),
