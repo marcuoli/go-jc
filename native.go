@@ -22,7 +22,7 @@ var native = map[string]Parser{
 	"ss":    parseSS,
 	"ls":    capture("ls"), "stat": capture("stat"), "ping": capture("ping"), "rsync": capture("rsync"), "top": capture("top"),
 	"uname": clockData("uname"), "date": clockData("date"), "timedatectl": clockData("timedatectl"), "uptime": clockData("uptime"), "ver": versionText, "sfdisk": disks,
-	"cksum": simpleOutput("cksum"), "gpg": simpleOutput("gpg"), "last": parseLast, "who": parseWho, "udevadm": simpleOutput("udevadm"),
+	"cksum": simpleOutput("cksum"), "efibootmgr": efiBoot, "gpg": simpleOutput("gpg"), "last": parseLast, "who": parseWho, "udevadm": simpleOutput("udevadm"),
 	"lspci": simpleOutput("lspci"), "hciconfig": simpleOutput("hciconfig"), "bluetoothctl": simpleOutput("bluetoothctl"),
 	"x509-cert": documents("x509-cert"), "x509-csr": documents("x509-csr"), "x509-crl": documents("x509-crl"),
 	"acpi": deviceRows("acpi"), "ansible-list-tags": ansible, "apachectl": apache, "apt-get-sqq": deviceRows("apt-get-sqq"),

@@ -227,20 +227,6 @@ func adaptResult(name string, data any, opts Options, input []byte) any {
 				delete(row, "context")
 			}
 		}
-	case "efibootmgr":
-		settings, _ := row["settings"].(object)
-		timeout := asText(settings["Timeout"])
-		if !raw {
-			timeout = strings.TrimSuffix(timeout, " seconds")
-		}
-		options := []any{}
-		entries, _ := row["entries"].([]any)
-		for _, e := range entries {
-			if entry, ok := e.(object); ok {
-				options = append(options, object{"boot_option_reference": "Boot" + asText(entry["boot_number"]), "display_name": entry["name"], "boot_option_enabled": entry["active"]})
-			}
-		}
-		return object{"boot_current": settings["BootCurrent"], "timeout_seconds": number(timeout, raw), "boot_order": settings["BootOrder"], "boot_options": options}
 	case "w":
 		if users, ok := row["users"].([]any); ok {
 			return users

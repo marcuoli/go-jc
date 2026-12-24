@@ -249,6 +249,52 @@ func display(ctx context.Context, b []byte, o Options) (any, error) {
 	return object{"screens": screens}, nil
 }
 
+var bootLabel = regexp.MustCompile("^(Boot[0-9A-Fa-f]{4})([*]?) +(.+)$")
+
+func efiBoot(ctx context.Context, b []byte, o Options) (any, error) {
+	r := object{"boot_options": []any{}}
+	for _, s := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if m := bootLabel.FindStringSubmatch(s); m != nil {
+			label, path, hasPath := strings.Cut(m[3], "\t")
+			entry := object{"boot_option_reference": m[1], "display_name": label, "boot_option_enabled": m[2] == "*"}
+			if o.Raw {
+				entry["boot_option_enabled"] = m[2]
+			}
+			if hasPath {
+				entry["uefi_device_path"] = path
+			}
+			r["boot_options"] = append(entries(r["boot_options"]), entry)
+			continue
+		}
+		key, v, _ := strings.Cut(s, ": ")
+		switch key {
+		case "BootOrder":
+			r["boot_order"] = strings.Split(v, ",")
+			if o.Raw {
+				r["boot_order"] = v
+			}
+		case "BootCurrent":
+			r["boot_current"] = v
+		case "Timeout":
+			if !o.Raw {
+				v = strings.TrimSuffix(v, " seconds")
+			}
+			r["timeout_seconds"] = number(v, o.Raw)
+		case "MirroredPercentageAbove4G":
+			r["mirrored_percentage_above_4g"] = rate(v, o.Raw)
+		case "MirrorMemoryBelow4GB":
+			r["mirror_memory_below_4gb"] = v
+			if !o.Raw {
+				r["mirror_memory_below_4gb"] = v == "true"
+			}
+		}
+	}
+	return r, nil
+}
+
 var zipSummary = regexp.MustCompile("([0-9]+) files?, ([0-9]+) bytes uncompressed, ([0-9]+) bytes compressed: +([-0-9.]+)%")
 
 func archiveListing(data object, raw bool, input []byte) any {
@@ -260,6 +306,9 @@ func archiveListing(data object, raw bool, input []byte) any {
 		for k, to := range map[string]string{"mode": "flags", "version": "zipversion", "os": "zipunder", "size": "filesize", "attributes": "type", "name": "filename"} {
 			rename(f, k, to)
 		}
+	}
+	for _, k := range strings.Fields("number_files bytes_uncompressed bytes_compressed percent_compressed") {
+		row[k] = nil
 	}
 	if m := zipSummary.FindSubmatch(input); m != nil {
 		for i, k := range strings.Fields("number_files bytes_uncompressed bytes_compressed") {

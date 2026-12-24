@@ -18,6 +18,9 @@ func decimal(s string, raw bool) any {
 
 func systemTable(name string) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
+		if name == "asciitable" || name == "asciitable-m" {
+			return asciiRows(ctx, string(b), name == "asciitable-m", o.Raw)
+		}
 		var keys []string
 		rows := []any{}
 		for i, line := range strings.Split(string(b), "\n") {
@@ -27,9 +30,6 @@ func systemTable(name string) Parser {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.Trim(line, "+-=| ") == "" {
 				continue
-			}
-			if name == "asciitable-m" && !strings.HasPrefix(line, "|") {
-				return nil, fmt.Errorf("expected a bordered table on line %d", i+1)
 			}
 			f := strings.Fields(line)
 			if strings.HasPrefix(line, "|") {

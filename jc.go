@@ -65,7 +65,7 @@ type Options struct {
 }
 type Option func(*Options)
 
-// WithLocation specifies the capture host's timezone for mdadm wall-clock timestamps.
+// WithLocation specifies the capture host's timezone for wall-clock timestamps.
 func WithLocation(loc *time.Location) Option {
 	return func(o *Options) {
 		if loc != nil {
@@ -181,14 +181,36 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 	if p == nil {
 		p = native[name]
 	}
-	var dfRows []any
+	// jsonize consumes a single archive. Split only at archive headings and
+	// leave summary messages outside the per-archive input.
+	if p == nil && name == "zipinfo" && bytes.Contains(input, []byte("\nArchive:")) {
+		p = func(ctx context.Context, b []byte, o Options) (any, error) {
+			rows := []any{}
+			for _, part := range bytes.Split(b, []byte("\nArchive:")) {
+				if !bytes.HasPrefix(part, []byte("Archive:")) {
+					part = append([]byte("Archive:"), part...)
+				}
+				part, _, _ = bytes.Cut(part, []byte("\n\n"))
+				result, e := defaults.ParseReader(ctx, "zipinfo", bytes.NewReader(part), opts...)
+				if e != nil {
+					return nil, e
+				}
+				rows = append(rows, entries(result.Data)...)
+			}
+			return rows, nil
+		}
+	}
+	var special any
+	if p == nil && name == "proc" && o.Variant == "" {
+		special, res.Variant = procSpecial(string(input), o.Raw)
+	}
 	if p == nil && name == "df" && o.Variant == "" {
-		dfRows, res.Variant, err = specialDF(input, o.Raw)
+		special, res.Variant, err = specialDF(input, o.Raw)
 	}
 	if p != nil {
 		res.Data, err = p(ctx, input, o)
 	} else if res.Variant != "" {
-		res.Data = dfRows
+		res.Data = special
 	} else {
 		reg, e := embedded()
 		if e != nil {

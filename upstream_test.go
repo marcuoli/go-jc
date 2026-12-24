@@ -61,7 +61,7 @@ func TestUpstreamPairs(t *testing.T) {
 	defer z.Close()
 	base := "jc-" + jc.ReferenceVersion + "/tests/"
 	pattern := regexp.MustCompile("fixtures/[^'\"\\n]+[.]out")
-	matched, checked := 0, 0
+	discovered, matched, checked := 0, 0, 0
 	for _, p := range jc.Catalog() {
 		if p.Streaming {
 			continue
@@ -85,11 +85,12 @@ func TestUpstreamPairs(t *testing.T) {
 			if e != nil || !json.Valid(want) {
 				continue
 			}
+			discovered++
 			t.Run(name+"/"+path, func(t *testing.T) {
 				checked++
 				var opts []jc.Option
-				// Upstream RAID fixtures pair 2022-08-07 21:15:49 with
-				// 1659932149 (04:15:49 UTC). All dated examples use UTC-7.
+				// These captures use Pacific wall time. Apply the historical
+				// DST offset without changing the host timezone.
 				switch name {
 				case "upower", "ipconfig", "mdadm", "vmstat", "ls", "git-log", "dig", "last", "stat", "rsync", "dir", "who", "date", "syslog", "cef", "certbot", "tune2fs", "mbox", "timedatectl":
 					loc, e := time.LoadLocation("America/Los_Angeles")
@@ -117,7 +118,7 @@ func TestUpstreamPairs(t *testing.T) {
 		}
 	}
 	t.Logf("matched %d of %d upstream pairs screened", matched, checked)
-	if checked == 0 {
-		t.Fatal("no upstream pairs found")
+	if discovered != 1063 {
+		t.Fatalf("jc %s: discovered %d fixture pairs, want 1063", jc.ReferenceVersion, discovered)
 	}
 }

@@ -13,8 +13,60 @@ var batteryLine = regexp.MustCompile("^Battery ([0-9]+): ([^,]+), ([0-9]+)%(?:, 
 var playLine = regexp.MustCompile("^play #([0-9]+) \\(([^)]+)\\): (.*?) *TAGS: \\[(.*)\\]")
 var hostLine = regexp.MustCompile("^([^ ]+):([0-9]+) +([^ ]+) +\\((.+):([0-9]+)\\)")
 var aptLine = regexp.MustCompile("^(Inst|Conf|Remv) (\\S+)(?: \\[([^]]+)\\])?(?: \\(([^()]+?) \\[([^]]+)\\]\\))?")
-var fingerLine = regexp.MustCompile("^(\\S+) +(.+?) +([*]?(?:pts/|tty|console)\\S*) +(\\S+) +([A-Za-z]+ +[0-9]+ +[0-9:]+) *(.*)$")
-var wifiLine = regexp.MustCompile("^([^ ]+) +(.*?) +ESSID:\"(.*)\"")
+var fingerLine = regexp.MustCompile("^(\\S+) +(.+?) +([*]?(?:pts/|tty|con|s[0-9])\\S*) +(?:([0-9:d]+) +)?([A-Za-z]+ +(?:[0-9]+ +)?[0-9:]+) *(.*)$")
+
+func scanNumber(s string) any {
+	if n := raidNumber(s, false); n != nil {
+		return n
+	}
+	if n := rate(s, false); n != nil {
+		return n
+	}
+	return s
+}
+
+func scanValue(row object, k, v string, raw bool) {
+	if raw {
+		row[k] = v
+		return
+	}
+	switch k {
+	case "supported_rates", "extended_supported_rates":
+		rates, selected := []any{}, []any{}
+		for _, part := range strings.Fields(v) {
+			n := scanNumber(strings.TrimSuffix(part, "*"))
+			rates = append(rates, n)
+			if strings.HasSuffix(part, "*") {
+				selected = append(selected, n)
+			}
+		}
+		row[k] = rates
+		if k == "supported_rates" {
+			row["selected_rates"] = selected
+		}
+		return
+	case "country":
+		country, env, _ := strings.Cut(v, "Environment:")
+		if strings.TrimSpace(country) != "" {
+			row[k] = strings.TrimSpace(country)
+		} else {
+			delete(row, k)
+		}
+		if words := strings.Fields(env); len(words) > 0 {
+			row["environment"] = words[0]
+		}
+		return
+	case "ds_parameter_set":
+		k += "_channel"
+		v = strings.TrimPrefix(v, "channel ")
+	case "tsf", "signal", "beacon_interval", "last_seen", "max_amsdu_length", "power_constraint":
+		k += map[string]string{"tsf": "_usec", "signal": "_dbm", "beacon_interval": "_tus", "last_seen": "_ms", "max_amsdu_length": "_bytes", "power_constraint": "_db"}[k]
+		v, _, _ = strings.Cut(v, " ")
+	}
+	row[k] = scanNumber(v)
+}
+
+var wifiLine = regexp.MustCompile("^([^ ]+) +(.*?) +ESSID:(.*)$")
 var wifiDetails = regexp.MustCompile("Mode:(\\S+) +Frequency:([0-9.]+) (\\S+) +Access Point: (\\S+)")
 var wifiQuality = regexp.MustCompile("Link Quality=(\\S+) +Signal level=([-0-9]+) (\\S+)")
 var bssLine = regexp.MustCompile("^BSS (\\S+?)\\s*\\(on ([^)]+)\\)")
@@ -25,6 +77,7 @@ func deviceRows(name string) Parser {
 		rows := []any{}
 		var row map[string]any
 		category := ""
+		element := ""
 		for _, line := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -112,34 +165,56 @@ func deviceRows(name string) Parser {
 				}
 			case "iw-scan":
 				if m := bssLine.FindStringSubmatch(s); m != nil {
-					row = map[string]any{"bssid": m[1], "interface": m[2]}
+					row = object{"bssid": m[1], "interface": m[2]}
+					category, element = "", ""
 				} else {
-					if row == nil {
+					if row == nil || strings.HasPrefix(s, "Maximum RX AMPDU length") {
 						continue
 					}
-					k, v, ok := strings.Cut(s, ":")
+					k, v, ok := strings.Cut(strings.TrimLeft(line, " \t"), ":")
 					if !ok {
 						continue
 					}
-					v = strings.TrimSpace(v)
-					switch k {
-					case "freq":
-						row["freq"] = number(v, o.Raw)
-					case "SSID":
-						row["ssid"] = v
-					case "signal":
-						if o.Raw {
-							row["signal"] = v
-						} else {
-							row["signal_dbm"] = rate(strings.TrimSuffix(v, " dBm"), false)
-						}
+					sub := strings.HasPrefix(k, "*")
+					k = fieldKey(strings.NewReplacer("*", "", "(", "", ")", "", ",", "").Replace(k))
+					if v == "" {
+						category = k + "_"
+						continue
 					}
+					if !sub {
+						element = k
+					} else if element == "wpa" {
+						k = "wpa_" + k
+					}
+					k = category + k
+					if strings.HasSuffix(k, "ssid") && row[k] != nil {
+						continue
+					}
+					if len(v)-len(strings.TrimLeft(v, " \t")) >= 2 {
+						v = strings.TrimPrefix(strings.TrimSpace(v), "* ")
+					}
+					scanValue(row, k, strings.TrimSpace(v), o.Raw)
 					continue
 				}
 			case "iwconfig":
 				if m := wifiLine.FindStringSubmatch(s); m != nil {
-					row = map[string]any{"name": m[1], "protocol": m[2], "essid": m[3]}
+					row = map[string]any{"name": m[1], "protocol": m[2], "essid": strings.Trim(m[3], "\"")}
+					if m[3] == "off/any" {
+						delete(row, "essid")
+					}
+					if i := strings.LastIndex(m[3], "\" ["); i > 0 {
+						row["essid"] = m[3][1:i]
+					}
 				} else {
+					newDevice := strings.Contains(s, "IEEE ") && strings.Contains(s, "Mode:")
+					if newDevice {
+						fields := accountSeparator.Split(s, 3)
+						if len(fields) != 3 {
+							continue
+						}
+						row = object{"name": fields[0], "protocol": fields[1]}
+						s = fields[2]
+					}
 					if row == nil {
 						continue
 					}
@@ -149,12 +224,46 @@ func deviceRows(name string) Parser {
 						row["frequency_unit"] = m[3]
 						row["access_point"] = m[4]
 					}
+					for _, field := range accountSeparator.Split(strings.ReplaceAll(s, " Invalid misc:", "  Invalid misc:"), -1) {
+						k, v, ok := strings.Cut(field, "=")
+						if !ok {
+							k, v, _ = strings.Cut(field, ":")
+						}
+						key := fieldKey(k)
+						switch key {
+						case "mode":
+							row[key] = v
+						case "frequency":
+							n, u, _ := strings.Cut(v, " ")
+							row[key] = rate(n, o.Raw)
+							row[key+"_unit"] = u
+						case "bit_rate", "tx_power":
+							n, u, _ := strings.Cut(v, " ")
+							row[key] = number(n, o.Raw)
+							if key == "bit_rate" {
+								row[key] = rate(n, o.Raw)
+							}
+							row[key+"_unit"] = u
+						case "retry_short_limit", "rx_invalid_nwid", "rx_invalid_crypt", "rx_invalid_frag", "tx_excessive_retries", "invalid_misc", "missed_beacon":
+							row[key] = number(v, o.Raw)
+						case "power_management", "rts_thr", "fragment_thr":
+							if strings.HasSuffix(key, "_thr") {
+								key += "eshold"
+							}
+							row[key] = number(v, o.Raw)
+							if !o.Raw && (v == "on" || v == "off") {
+								row[key] = v == "on"
+							}
+						}
+					}
 					if m := wifiQuality.FindStringSubmatch(s); m != nil {
 						row["link_quality"] = m[1]
 						row["signal_level"] = number(m[2], o.Raw)
 						row["signal_level_unit"] = m[3]
 					}
-					continue
+					if !newDevice {
+						continue
+					}
 				}
 			case "veracrypt":
 				f := strings.Fields(s)
@@ -170,14 +279,29 @@ func deviceRows(name string) Parser {
 				if m == nil {
 					return nil, errors.New("unsupported finger layout")
 				}
-				row = map[string]any{"login": m[1], "name": m[2], "tty": m[3], "idle": m[4], "login_time": m[5], "details": m[6]}
+				row = map[string]any{"login": m[1], "name": m[2], "tty": m[3], "idle": nullable(m[4]), "login_time": m[5]}
+				if len(strings.Fields(m[5])) < 3 {
+					delete(row, "login_time")
+				}
+				if m[6] != "" {
+					row["details"] = m[6]
+				}
 				if !o.Raw {
 					row["tty_writeable"] = !strings.HasPrefix(m[3], "*")
+					row["tty"] = strings.TrimPrefix(m[3], "*")
 					mins, _ := strconv.Atoi(m[4])
+					hours, days := 0, 0
+					if h, n, ok := strings.Cut(m[4], ":"); ok {
+						hours, _ = strconv.Atoi(h)
+						mins, _ = strconv.Atoi(n)
+					}
+					if d, ok := strings.CutSuffix(m[4], "d"); ok {
+						days, _ = strconv.Atoi(d)
+					}
 					row["idle_minutes"] = mins
-					row["idle_hours"] = 0
-					row["idle_days"] = 0
-					row["total_idle_minutes"] = mins
+					row["idle_hours"] = hours
+					row["idle_days"] = days
+					row["total_idle_minutes"] = days*1440 + hours*60 + mins
 				}
 			case "systemextensionsctl":
 				if strings.HasPrefix(s, "--- ") {
@@ -216,6 +340,15 @@ func deviceRows(name string) Parser {
 				row = map[string]any{"operation": op, "package": m[2], "existing_pkg_ver": nullable(m[3]), "proposed_pkg_ver": nullable(m[4]), "architecture": nullable(m[5]), "origins": origins, "broken": nil}
 			}
 			rows = append(rows, row)
+		}
+		if name == "iw-scan" {
+			for _, item := range rows {
+				for k, v := range obj(item) {
+					if v == "" {
+						delete(obj(item), k)
+					}
+				}
+			}
 		}
 		return rows, nil
 	}

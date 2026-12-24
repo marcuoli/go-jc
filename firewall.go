@@ -81,41 +81,188 @@ func counterValue(v string, raw bool) any {
 	}
 	return scaledDF(v, 1000)
 }
+
+var nftCounter = regexp.MustCompile("counter packets ([0-9]+) bytes ([0-9]+)")
+var nftHandle = regexp.MustCompile(" # handle ([0-9]+)$")
+
+// Join wrapped element lists and anonymous chains, preserving line breaks in
+// quoted strings. Only braces outside quoted text affect nesting.
 func nft(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
-	var item, chain map[string]any
-	for _, s := range strings.Split(string(b), "\n") {
+	var table, block object
+	var pending strings.Builder
+	depth := 0
+	quoted := false
+	kind := ""
+	for _, physical := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		line := strings.TrimSpace(s)
-		f := strings.Fields(line)
-		if len(f) == 0 || strings.HasPrefix(line, "#") {
+		s := strings.TrimSpace(physical)
+		if !quoted && (s == "" || strings.HasPrefix(s, "#")) {
 			continue
 		}
-		switch {
-		case f[0] == "table" && len(f) >= 3:
-			item = map[string]any{"family": f[1], "name": f[2], "handle": nil, "comment": nil, "flags": []string{}, "chains": []any{}, "sets": []any{}, "maps": []any{}}
-			rows = append(rows, item)
-		case f[0] == "chain" && len(f) >= 2 && item != nil:
-			chain = map[string]any{"name": f[1], "handle": nil, "type": nil, "hook": nil, "devices": []any{}, "priority": nil, "policy": nil, "comment": nil, "rules": []any{}}
-			item["chains"] = append(item["chains"].([]any), chain)
-		case line == "}":
-			if chain != nil {
-				chain = nil
+		if pending.Len() > 0 {
+			if quoted {
+				pending.WriteByte('\n')
 			} else {
-				item = nil
+				pending.WriteByte(' ')
 			}
-		case chain == nil:
-			return nil, errors.New("unsupported nftables object")
-		case f[0] == "type" || f[0] == "policy":
-			for i := 0; i+1 < len(f); i += 2 {
-				chain[f[i]] = number(strings.TrimSuffix(f[i+1], ";"), o.Raw)
-			}
-		default:
-			rule := map[string]any{"rule": line, "handle": nil, "counter_packets": nil, "counter_bytes": nil}
-			chain["rules"] = append(chain["rules"].([]any), rule)
 		}
+		pending.WriteString(s)
+		for i := 0; i < len(s); i++ {
+			if quoted && s[i] == '\\' {
+				i++
+				continue
+			}
+			if s[i] == '"' {
+				quoted = !quoted
+				continue
+			}
+			if quoted {
+				continue
+			}
+			if s[i] == '#' {
+				break
+			}
+			if s[i] == '{' {
+				depth++
+			}
+			if s[i] == '}' {
+				depth--
+			}
+		}
+		if quoted || block != nil && depth > 0 {
+			continue
+		}
+		line := pending.String()
+		pending.Reset()
+		depth = 0
+		var handle any
+		if m := nftHandle.FindStringSubmatch(line); m != nil {
+			handle = number(m[1], o.Raw)
+			line = strings.TrimSuffix(line, m[0])
+		}
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if line == "}" {
+			if block != nil {
+				block = nil
+				kind = ""
+			} else {
+				table = nil
+			}
+			continue
+		}
+		if f[0] == "table" && len(f) >= 3 {
+			table = object{"family": f[1], "name": f[2], "handle": handle, "comment": nil, "flags": []string{}, "chains": []any{}, "sets": []any{}, "maps": []any{}}
+			rows = append(rows, table)
+			block = nil
+			kind = ""
+			continue
+		}
+		if table == nil {
+			continue
+		}
+		key, v, _ := strings.Cut(line, " ")
+		v = strings.TrimSuffix(v, ";")
+		if block == nil && len(f) >= 3 && f[2] == "{" {
+			kind = key
+			switch kind {
+			case "chain":
+				block = object{"name": f[1], "handle": handle, "type": nil, "hook": nil, "devices": []string{}, "priority": nil, "policy": nil, "comment": nil, "rules": []any{}}
+			case "set", "map":
+				block = object{"name": f[1], "handle": handle, "type": nil, "flags": []string{}, "timeout": nil, "gc_interval": nil, "size": nil, "policy": nil, "auto_merge": false, "counter": false, "comment": nil, "elements": []string{}}
+				if kind == "map" {
+					block["value_type"] = nil
+				}
+			default:
+				block = object{}
+				kind = "skip"
+				continue
+			}
+			table[kind+"s"] = append(entries(table[kind+"s"]), block)
+			continue
+		}
+		target := block
+		if target == nil {
+			target = table
+		}
+		if key == "comment" {
+			target[key] = strings.Trim(v, "\"")
+			continue
+		}
+		if key == "flags" {
+			target[key] = strings.Fields(strings.ReplaceAll(v, ",", " "))
+			continue
+		}
+		if block == nil || kind == "skip" {
+			continue
+		}
+		if kind != "chain" {
+			switch key {
+			case "type", "typeof":
+				t, value, ok := strings.Cut(v, " : ")
+				block["type"] = t
+				if ok {
+					block["value_type"] = value
+				}
+			case "size", "timeout", "gc-interval", "policy":
+				block[fieldKey(key)] = number(v, o.Raw)
+			case "counter", "auto-merge":
+				block[fieldKey(key)] = true
+			case "elements":
+				parts := []string{}
+				for _, part := range strings.Split(strings.Trim(v, "= {}"), ",") {
+					if x := strings.TrimSpace(part); x != "" {
+						parts = append(parts, x)
+					}
+				}
+				block[key] = parts
+			}
+			continue
+		}
+		if key == "type" || key == "policy" {
+			for _, stmt := range strings.Split(line, ";") {
+				tokens := strings.Fields(stmt)
+				for len(tokens) >= 2 {
+					label := tokens[0]
+					value := tokens[1]
+					tokens = tokens[2:]
+					switch label {
+					case "device":
+						block["devices"] = []string{strings.Trim(value, "\"")}
+					case "devices":
+						devices := []string{}
+						for len(tokens) > 0 {
+							d := tokens[0]
+							tokens = tokens[1:]
+							if d == "}" {
+								break
+							}
+							if d != "{" {
+								devices = append(devices, strings.Trim(d, "\", "))
+							}
+						}
+						block["devices"] = devices
+					case "priority":
+						block[label] = number(strings.Join(append([]string{value}, tokens...), " "), o.Raw)
+						tokens = nil
+					default:
+						block[label] = value
+					}
+				}
+			}
+			continue
+		}
+		rule := object{"rule": line, "handle": handle, "counter_packets": nil, "counter_bytes": nil}
+		for _, m := range nftCounter.FindAllStringSubmatch(line, -1) {
+			rule["counter_packets"] = number(m[1], o.Raw)
+			rule["counter_bytes"] = number(m[2], o.Raw)
+		}
+		block["rules"] = append(entries(block["rules"]), rule)
 	}
 	return rows, nil
 }

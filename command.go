@@ -352,7 +352,41 @@ func simpleOutput(name string) Parser {
 				row = object{"checksum": number(f[0], o.Raw), "blocks": number(f[1], o.Raw), "filename": nullable(strings.Join(f[2:], " "))}
 			case "gpg":
 				values := strings.Split(text, ":")
-				for j, key := range strings.Fields("type validity key_length pub_key_alg key_id creation_date expiration_date certsn_uidhash_trustinfo owner_trust user_id signature_class key_capabilities cert_fingerprint_other flag token_sn hash_alg curve_name compliance_flags last_update_date origin comment") {
+				schema := "type validity key_length pub_key_alg key_id creation_date expiration_date certsn_uidhash_trustinfo owner_trust user_id signature_class key_capabilities cert_fingerprint_other flag token_sn hash_alg curve_name compliance_flags last_update_date origin comment"
+				switch values[0] {
+				case "cfg":
+					if len(values) < 3 {
+						continue
+					}
+					row["type"] = "cfg"
+					switch values[1] {
+					case "group":
+						row["group"] = values[2]
+						if len(values) > 3 {
+							row["members"] = values[3]
+						}
+					case "curve":
+						row["curve_names"] = values[2]
+					case "version", "pubkey", "cipher", "digest", "compress":
+						row[values[1]] = values[2]
+					default:
+						break
+					}
+					if len(row) == 1 {
+						break
+					}
+					rows = append(rows, row)
+					continue
+				case "pkd":
+					schema = "type index bits value"
+				case "spk":
+					schema = "type subpacket_number hex_flags subpacket_length subpacket_data"
+				case "tfs":
+					schema = "type version validity signature_count encryption_count policy signature_first_seen signature_most_recent_seen encryption_first_done encryption_most_recent_done"
+				case "tru":
+					schema = "type staleness_reason trust_model trust_db_created trust_db_expires marginally_trusted_users completely_trusted_users cert_chain_max_depth"
+				}
+				for j, key := range strings.Fields(schema) {
 					row[key] = nil
 					if j < len(values) {
 						row[key] = nullable(values[j])
