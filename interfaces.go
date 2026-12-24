@@ -323,6 +323,7 @@ func windowsInterfaces(ctx context.Context, b []byte, o Options) (any, error) {
 func power(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
 	var row, section object
+	history := ""
 	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -332,10 +333,29 @@ func power(ctx context.Context, b []byte, o Options) (any, error) {
 			continue
 		}
 		k, v, ok := strings.Cut(text, ":")
-		if row == nil || k == "native-path" && row["native_path"] != nil {
+		if row == nil || k == "Device" || k == "Daemon" || k == "native-path" && row["native_path"] != nil {
 			row = object{}
 			section = row
+			history = ""
 			rows = append(rows, row)
+		}
+		if k == "Device" || k == "Daemon" {
+			row["type"] = k
+			if k == "Device" {
+				row["device_name"] = strings.TrimSpace(v)
+			}
+			continue
+		}
+		if strings.HasPrefix(k, "History (") {
+			history = "history_" + strings.TrimSuffix(k[9:], ")")
+			row[history] = []any{}
+			continue
+		}
+		if history != "" {
+			if f := strings.Fields(text); len(f) >= 3 {
+				row[history] = append(entries(row[history]), object{"time": number(f[0], o.Raw), "percent_charged": rate(f[1], o.Raw), "status": f[2]})
+			}
+			continue
 		}
 		if !ok {
 			section = object{"type": text}
@@ -344,17 +364,42 @@ func power(ctx context.Context, b []byte, o Options) (any, error) {
 		}
 		key := fieldKey(k)
 		v = strings.TrimSpace(v)
-		section[key] = v
-		if !o.Raw {
-			switch v {
-			case "yes", "no":
-				section[key] = v == "yes"
-			default:
-				if percent, ok := strings.CutSuffix(v, "%"); ok {
-					section[key] = rate(percent, false)
-				} else {
-					section[key] = decimal(v, false)
+		section[key] = strings.Trim(v, "'")
+		if key == "updated" {
+			stamp, ago, _ := strings.Cut(v, " (")
+			stamp = strings.Join(strings.Fields(stamp), " ")
+			section[key] = stamp
+			if n, _, ok := strings.Cut(ago, " "); ok {
+				row["updated_seconds_ago"] = number(n, o.Raw)
+			}
+			if !o.Raw {
+				row["updated_epoch"], row["updated_epoch_utc"] = nil, nil
+				for _, layout := range []string{time.ANSIC, "Mon 2 Jan 2006 03:04:05 PM MST", "Monday 2 January 2006 03:04:05 PM MST"} {
+					if ts, err := time.Parse(layout, stamp); err == nil {
+						row["updated_epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, o.Location).Unix()
+						if strings.HasSuffix(stamp, " UTC") {
+							row["updated_epoch_utc"] = ts.Unix()
+						}
+						break
+					}
 				}
+			}
+			continue
+		}
+		if o.Raw {
+			continue
+		}
+		switch v {
+		case "yes", "no":
+			section[key] = v == "yes"
+		case "none":
+			section[key] = nil
+		default:
+			if percent, ok := strings.CutSuffix(v, "%"); ok {
+				section[key] = rate(percent, false)
+			} else if n, unit, ok := strings.Cut(v, " "); ok && rate(n, false) != nil {
+				section[key] = rate(n, false)
+				section[key+"_unit"] = unit
 			}
 		}
 	}

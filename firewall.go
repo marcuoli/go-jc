@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -240,6 +241,9 @@ func normalizePorts(r object, p string) {
 		r[key+"_list"] = list
 	}
 }
+
+var ufwColumns = regexp.MustCompile("^(.+?) +(ALLOW|DENY|REJECT|LIMIT)(?: +(IN|OUT|FWD))? +(.+)$")
+
 func ufw(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
 	result := map[string]any{}
@@ -255,48 +259,93 @@ func ufw(ctx context.Context, b []byte, o Options) (any, error) {
 		if s == "" || strings.HasPrefix(s, "To ") || strings.HasPrefix(s, "--") {
 			continue
 		}
+		if k, v, ok := strings.Cut(s, ": "); ok && (k == "Default" || k == "New profiles" || k == "Logging") {
+			if k == "Logging" {
+				if state, level, ok := strings.Cut(v, " ("); ok {
+					result["logging_level"] = strings.TrimSuffix(level, ")")
+					v = state
+				}
+			}
+			result[fieldKey(k)] = v
+			continue
+		}
 		line, comment, _ := strings.Cut(s, "#")
-		f := accountSeparator.Split(strings.TrimSpace(line), 3)
-		if len(f) != 3 {
+		var index any
+		if strings.HasPrefix(line, "[") {
+			idx, rest, _ := strings.Cut(line, "]")
+			index = number(strings.TrimSpace(idx[1:]), o.Raw)
+			line = rest
+		}
+		line = strings.TrimSpace(line)
+		logging := strings.HasSuffix(line, "(log)") || strings.HasSuffix(line, "(log-all)")
+		line = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(line, "(log)"), "(log-all)"))
+		f := ufwColumns.FindStringSubmatch(line)
+		if f == nil {
 			return nil, errors.New("unexpected UFW status columns")
 		}
-		action := strings.Fields(f[1])
-		if len(action) == 0 {
-			return nil, errors.New("missing UFW action")
-		}
-		rule := map[string]any{"action": action[0], "action_direction": nil, "index": nil, "log": false, "network_protocol": "ipv4", "comment": nullable(strings.TrimSpace(comment))}
-		if len(action) > 1 {
-			rule["action_direction"] = action[1]
-		}
+		rule := object{"action": f[2], "action_direction": nullable(f[3]), "index": index, "log": logging, "network_protocol": "ipv4", "comment": nullable(strings.TrimSpace(comment))}
 		anyAddress := "0.0.0.0"
 		if strings.Contains(line, "(v6)") {
 			rule["network_protocol"] = "ipv6"
 			anyAddress = "::"
 		}
-		for side, value := range map[string]string{"to": f[0], "from": f[2]} {
-			value = strings.TrimSuffix(value, " (v6)")
+		for side, value := range map[string]string{"to": f[1], "from": f[4]} {
+			value = strings.TrimSpace(strings.ReplaceAll(value, "(v6)", ""))
 			rule[side+"_interface"] = "any"
 			rule[side+"_transport"] = "any"
 			rule[side+"_service"] = nil
 			rule[side+"_ip"] = anyAddress
 			rule[side+"_ip_prefix"] = number("0", o.Raw)
-			if addr, err := netip.ParsePrefix(value); err == nil {
+			if base, iface, ok := strings.Cut(value, " on "); ok {
+				value = strings.TrimSpace(base)
+				rule[side+"_interface"] = iface
+			}
+			if i := strings.LastIndex(value, "/"); i >= 0 {
+				proto := value[i+1:]
+				if _, err := strconv.Atoi(proto); err != nil && !strings.Contains(proto, " ") {
+					rule[side+"_transport"] = proto
+					value = value[:i]
+				}
+			}
+			host, ports, _ := strings.Cut(value, " ")
+			if addr, err := netip.ParsePrefix(host); err == nil {
 				rule[side+"_ip"] = addr.Addr().String()
-				_, bits, _ := strings.Cut(value, "/")
+				_, bits, _ := strings.Cut(host, "/")
 				rule[side+"_ip_prefix"] = number(bits, o.Raw)
-			} else if addr, err := netip.ParseAddr(value); err == nil {
-				rule[side+"_ip"] = value
+			} else if addr, err := netip.ParseAddr(host); err == nil {
+				rule[side+"_ip"] = host
 				bits := "32"
 				if addr.Is6() {
 					bits = "128"
 				}
 				rule[side+"_ip_prefix"] = number(bits, o.Raw)
-			} else if value != "Anywhere" {
-				port, transport, ok := strings.Cut(value, "/")
-				if ok {
-					rule[side+"_transport"] = transport
+			} else if host != "Anywhere" {
+				if strings.Trim(value, "0123456789,:") != "" {
+					rule[side+"_service"] = value
+					rule[side+"_transport"] = nil
+					continue
 				}
-				rule[side+"_ports"] = []any{number(port, o.Raw)}
+				ports = value
+			}
+			if strings.Trim(ports, "0123456789,:") != "" {
+				rule[side+"_service"] = ports
+				rule[side+"_transport"] = nil
+				continue
+			}
+			if ports != "" {
+				for _, part := range strings.Split(ports, ",") {
+					if lo, hi, ok := strings.Cut(part, ":"); ok {
+						k := side + "_port_ranges"
+						rule[k] = append(entries(rule[k]), object{"start": number(lo, o.Raw), "end": number(hi, o.Raw)})
+					} else {
+						k := side + "_ports"
+						rule[k] = append(entries(rule[k]), number(part, o.Raw))
+					}
+				}
+				continue
+			}
+			if rule[side+"_transport"] != "any" {
+				delete(rule, side+"_service")
 				continue
 			}
 			rule[side+"_port_ranges"] = []any{map[string]any{"start": number("0", o.Raw), "end": number("65535", o.Raw)}}

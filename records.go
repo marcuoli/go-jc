@@ -285,20 +285,6 @@ func records(name string) Parser {
 				}
 				row["status"] = f[1]
 				row["command"] = strings.Join(f[2:], " ")
-			case "typeset":
-				if len(f) < 3 {
-					return nil, bad
-				}
-				key, value, ok := strings.Cut(strings.Join(f[2:], " "), "=")
-				if !ok {
-					return nil, bad
-				}
-				row["name"] = key
-				row["value"] = strings.Trim(value, "\"")
-				row["type"] = "variable"
-				for key, flag := range map[string]string{"readonly": "r", "integer": "i", "lowercase": "l", "uppercase": "u", "exported": "x"} {
-					row[key] = strings.Contains(f[1], flag)
-				}
 			case "find":
 				if o.Raw {
 					rows = append(rows, line)

@@ -44,7 +44,7 @@ var native = map[string]Parser{
 	"tracepath": parseTracepath, "traceroute": trace, "ntpq": systemTable("ntpq"), "upsc": upsc, "rpm-qi": readBlocks("rpm-qi"),
 	"systemctl-lj": systemTable("systemctl-lj"), "systemctl-luf": systemTable("systemctl-luf"),
 	"asciitable": systemTable("asciitable"), "asciitable-m": systemTable("asciitable-m"),
-	"jobs": records("jobs"), "typeset": records("typeset"), "brew-search": records("brew-search"),
+	"jobs": records("jobs"), "typeset": declarations, "brew-search": records("brew-search"),
 	"crontab": cron(false), "crontab-u": cron(true), "m3u": playlist,
 	"file": lines("file"), "findmnt": findMounts, "ip-route": records("ip-route"), "find": records("find"), "os-prober": records("os-prober"),
 	"apt-cache-show": readBlocks("apt-cache-show"), "pip-show": pipShow,
