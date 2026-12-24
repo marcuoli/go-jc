@@ -46,7 +46,7 @@ var native = map[string]Parser{
 	"asciitable": systemTable("asciitable"), "asciitable-m": systemTable("asciitable-m"),
 	"jobs": records("jobs"), "typeset": records("typeset"), "brew-search": records("brew-search"),
 	"crontab": cron(false), "crontab-u": cron(true), "m3u": playlist,
-	"ip-route": records("ip-route"), "find": records("find"), "os-prober": records("os-prober"),
+	"findmnt": findMounts, "ip-route": records("ip-route"), "find": records("find"), "os-prober": records("os-prober"),
 	"apt-cache-show": readBlocks("apt-cache-show"), "pip-show": pipShow,
 	"ssh-conf": sshConfig(false), "sshd-conf": sshConfig(true), "timestamp": timestamp,
 	"shadow": records("shadow"), "gshadow": records("gshadow"), "pgpass": records("pgpass"),
@@ -61,7 +61,7 @@ var native = map[string]Parser{
 	"tnsnames": parseTNS,
 	"free":     parseFree, "yaml": parseYAML,
 	"hosts": lines("hosts"), "os-release": lines("os-release"), "env": lines("env"),
-	"sysctl": lines("sysctl"), "kv": lines("kv"), "passwd": lines("passwd"), "group": lines("group"),
+	"sysctl": parseSysctl, "kv": lines("kv"), "passwd": lines("passwd"), "group": lines("group"),
 	"csv": table("csv"), "csv-ih": table("csv-ih"), "tsv": table("tsv"), "tsv-ih": table("tsv-ih"),
 }
 

@@ -271,19 +271,41 @@ func records(name string) Parser {
 				}
 				return row, nil
 			case "ip-route":
-				row["ip"] = f[0]
+				hop := f[0] == "nexthop"
+				switch f[0] {
+				case "local", "unicast", "broadcast", "multicast", "throw", "unreachable", "prohibit", "blackhole", "nat", "anycast":
+					row["type"] = f[0]
+					f = f[1:]
+				}
+				if len(f) == 0 {
+					continue
+				}
+				if !hop {
+					row["ip"] = f[0]
+				}
 				for j := 1; j < len(f); j++ {
 					key := f[j]
 					switch key {
-					case "linkdown", "onlink":
-						row[key] = true
-					default:
+					case "linkdown", "dead":
+						row["status"] = key
+					case "via", "dev", "table", "proto", "scope", "src", "pref", "metric", "weight":
 						j++
+						if j < len(f) && key == "via" && (f[j] == "inet6" || f[j] == "inet") {
+							j++
+						}
 						if j >= len(f) {
 							return nil, bad
 						}
-						row[key] = number(f[j], o.Raw)
+						row[key] = f[j]
+						if key == "metric" || key == "weight" {
+							row[key] = number(f[j], o.Raw)
+						}
 					}
+				}
+				if hop && len(rows) > 0 {
+					parent := rows[len(rows)-1].(map[string]any)
+					parent["nexthops"] = append(entries(parent["nexthops"]), row)
+					continue
 				}
 			case "pip-list":
 				if f[0] == "Package" || strings.HasPrefix(f[0], "---") {

@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -69,6 +71,9 @@ func conntrack(ctx context.Context, b []byte, o Options) (any, error) {
 	}
 	return rows, nil
 }
+
+var routeInterface = regexp.MustCompile("^([0-9a-fA-Fx]+) *(?:[.]{3})(?:[0-9a-fA-F ]{23} |(?:([0-9a-fA-F ]{17}) )?[.]+)(.*)$")
+
 func routePrint(ctx context.Context, b []byte, o Options) (any, error) {
 	result := map[string]any{"interface_list": []any{}}
 	for _, family := range []string{"ipv4_route_table", "ipv6_route_table"} {
@@ -77,6 +82,7 @@ func routePrint(ctx context.Context, b []byte, o Options) (any, error) {
 	var routes map[string]any
 	section := ""
 	ipv6 := false
+	var pending []string
 	for _, s := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -95,10 +101,27 @@ func routePrint(ctx context.Context, b []byte, o Options) (any, error) {
 			section = "persistent_routes"
 			continue
 		}
+		if m := routeInterface.FindStringSubmatch(s); m != nil {
+			n, _ := strconv.ParseInt(m[1], 0, 64)
+			desc := m[3]
+			if strings.HasPrefix(m[1], "0x") {
+				desc = "." + desc
+			}
+			result["interface_list"] = append(entries(result["interface_list"]), object{"interface_index": n, "mac_address": nullable(strings.ToLower(strings.ReplaceAll(m[2], " ", ":"))), "description": desc})
+			continue
+		}
 		if routes == nil || section == "" {
 			continue
 		}
 		f := strings.Fields(s)
+		if len(pending) > 0 {
+			f = append(pending, f...)
+			pending = nil
+		}
+		if ipv6 && len(f) == 3 && strings.Contains(f[2], "/") {
+			pending = f
+			continue
+		}
 		if len(f) < 4 {
 			continue
 		}
@@ -107,7 +130,10 @@ func routePrint(ctx context.Context, b []byte, o Options) (any, error) {
 			if _, err := netip.ParsePrefix(f[2]); err != nil {
 				continue
 			}
-			row["if"] = number(f[0], o.Raw)
+			row["interface"] = number(f[0], o.Raw)
+			if !o.Raw {
+				row["metric_set_to_default"] = false
+			}
 			row["metric"] = number(f[1], o.Raw)
 			row["network_destination"] = f[2]
 			row["gateway"] = f[3]
@@ -121,10 +147,17 @@ func routePrint(ctx context.Context, b []byte, o Options) (any, error) {
 			if len(f) > 4 {
 				row["interface"] = f[3]
 			}
+			if section == "persistent_routes" {
+				rename(row, "network_destination", "network_address")
+				rename(row, "gateway", "gateway_address")
+			}
 			metric := f[len(f)-1]
 			row["metric"] = number(metric, o.Raw)
 			if !o.Raw {
 				row["metric_set_to_default"] = metric == "Default"
+				if metric == "Default" {
+					row["metric"] = nil
+				}
 			}
 		}
 		routes[section] = append(routes[section].([]any), row)
