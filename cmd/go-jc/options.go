@@ -118,6 +118,12 @@ func (b lineRange) annotate(parser string, data any, meta, recoverLine bool) {
 		}
 		if recoverLine {
 			line, bad := item["unparsable"]
+			switch parser {
+			case "syslog-s", "syslog-bsd-s", "cef-s", "clf-s":
+				bad = bad && len(item) == 1
+			default:
+				bad = false
+			}
 			fields["success"] = !bad
 			if bad {
 				delete(item, "unparsable")

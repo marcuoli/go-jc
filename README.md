@@ -33,7 +33,8 @@ time zone from `time.LoadLocation`. The default is the local time zone.
 
 For long input, call `jc.Stream(ctx, "syslog-bsd-s", reader, consume)` with
 `consume func(jc.Record) error`. Returning an error stops delivery. Use Stream
-for the 21 catalog entries marked Streaming. Use WithStrict(true) to reject
+for the 21 catalog entries marked Streaming. Individual CSV records and top
+snapshots can still be large. Bound untrusted input at the reader. Use WithStrict(true) to reject
 unrecognized log records. The default buffered log readers report Partial
 and retain line diagnostics for those records.
 
@@ -61,7 +62,8 @@ df -h | ./go-jc --df -p
 ./go-jc -B > go-jc.bash
 ```
 
-Only the CLI command form runs a program. Its prefix must match the catalog.
+Only the CLI command form runs a program. It stops the child if stdout exceeds
+64 MiB. Pipe longer captures to a streaming parser. The command prefix must match the catalog.
 Arguments can have side effects. Never pass untrusted archives as command arguments.
 Use named parsers for known captures.
 Automatic detection uses the embedded [jsonize](https://github.com/nao1215/jsonize)

@@ -2,6 +2,7 @@ package jc
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -100,7 +101,10 @@ func parseDig(ctx context.Context, b []byte, o Options) (any, error) {
 			continue
 		}
 		if section == "opt" {
-			opt := r["opt_pseudosection"].(object)
+			opt, ok := r["opt_pseudosection"].(object)
+			if !ok {
+				return nil, errors.New("missing OPT pseudosection header")
+			}
 			if m := digEDNS.FindStringSubmatch(s); m != nil {
 				opt["edns"] = object{"version": number(m[1], o.Raw), "flags": strings.Fields(m[2]), "udp": number(m[3], o.Raw)}
 			}

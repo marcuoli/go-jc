@@ -33,6 +33,9 @@ func parseBlocks(ctx context.Context, b []byte, o Options) (any, error) {
 		return nil, errors.New("missing lsblk header")
 	}
 	keys := strings.Fields(strings.NewReplacer("-", "_", ":", "_").Replace(strings.ToLower(head)))
+	if len(keys) != len(spans) {
+		return nil, errors.New("ambiguous whitespace in lsblk header")
+	}
 	rows := []any{}
 	for _, line := range strings.Split(rest, "\n") {
 		if err := ctx.Err(); err != nil {

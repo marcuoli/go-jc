@@ -2,9 +2,26 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
+
+func TestCommandLimit(t *testing.T) {
+	if os.Getenv("GO_JC_TEST_CHILD") == "1" {
+		_, _ = os.Stdout.WriteString("12345")
+		os.Exit(0)
+	}
+	for _, limit := range []int64{4, 5} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCommandLimit$")
+		cmd.Env = append(os.Environ(), "GO_JC_TEST_CHILD=1")
+		b, err := captureCommand(cmd, limit)
+		if cmd.ProcessState == nil || (limit == 4 && (err == nil || b != nil)) || (limit == 5 && (err != nil || string(b) != "12345")) {
+			t.Fatalf("limit %d: %q %v", limit, b, err)
+		}
+	}
+}
 
 func TestCLI(t *testing.T) {
 	previous := version
@@ -24,6 +41,7 @@ func TestCLI(t *testing.T) {
 		{[]string{"--csv-s"}, "a,b\n1\n2,3,4\n", "{\"a\":\"1\",\"b\":null}\n{\"a\":\"2\",\"b\":\"3\",\"null\":[\"4\"]}\n", 0},
 		{[]string{"--tsv-ih"}, "1\t2\n3\n", "[{\"c0\":\"1\",\"c1\":\"2\"},{\"c0\":\"3\"}]\n", 0},
 		{[]string{"--unknown-parser"}, "x", "", 100},
+		{[]string{"--csv-s", "-qq"}, "unparsable\nok\n", "{\"_jc_meta\":{\"success\":true},\"unparsable\":\"ok\"}\n", 0},
 		{[]string{"1:2", "--env"}, "A=1\nB=2\nC=3\n", "[{\"name\":\"B\",\"value\":\"2\"}]\n", 0},
 		{[]string{"-1:", "--env", "-r"}, "A=1\nB=2\nC=3", "{\"C\":\"3\"}\n", 0},
 		{[]string{"--syslog-s", "-qq"}, "abc\n", "{\"_jc_meta\":{\"error\":\"ParseError: Not syslog data\",\"line\":\"abc\",\"success\":false}}\n", 0},

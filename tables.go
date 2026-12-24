@@ -69,6 +69,11 @@ func systemTable(name string) Parser {
 				continue
 			}
 			if name == "ntpq" {
+				for _, cell := range f {
+					if cell == "" {
+						return nil, fmt.Errorf("empty ntpq field on line %d", i+1)
+					}
+				}
 				if len(f) > len(keys) && len(keys) > 0 {
 					n := len(f) - len(keys) + 1
 					f = append([]string{strings.Join(f[:n], "_")}, f[n:]...)

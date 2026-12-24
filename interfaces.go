@@ -303,6 +303,10 @@ func windowsInterfaces(ctx context.Context, b []byte, o Options) (any, error) {
 				row[key] = append(list, v)
 			}
 		default:
+			// A scalar label cannot replace an accumulated list such as adapters.
+			if _, list := row[key].([]any); list {
+				continue
+			}
 			if _, known := row[key]; known {
 				row[key] = nullable(v)
 				if !o.Raw && (key == "lease_expires" || key == "lease_obtained") {

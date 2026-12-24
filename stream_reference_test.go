@@ -28,6 +28,7 @@ func TestReferenceStreams(t *testing.T) {
 	}
 	defer z.Close()
 	base := "jc-" + jc.ReferenceVersion + "/tests/"
+	parsers, captures := 0, 0
 	pattern := regexp.MustCompile("fixtures/[^'\"\\n]+[.]out")
 	for _, p := range jc.Catalog() {
 		if !p.Streaming {
@@ -53,9 +54,17 @@ func TestReferenceStreams(t *testing.T) {
 		if len(paths) == 0 {
 			continue
 		}
+		// Count discovery outside t.Run so focused subtests still verify
+		// the complete pinned archive inventory.
+		unique := make(map[string]struct{}, len(paths))
+		for _, k := range paths {
+			unique[k] = struct{}{}
+		}
+		parsers++
+		captures += len(unique)
 		t.Run(name, func(t *testing.T) {
 			samples := map[string]string{}
-			for _, k := range paths {
+			for k := range unique {
 				data, err := fs.ReadFile(z, base+k)
 				if err != nil {
 					t.Fatal(err)
@@ -114,5 +123,8 @@ print(json.dumps({k:[parse(v,r) for r in (False,True)] for k,v in json.load(sys.
 				}
 			}
 		})
+	}
+	if parsers != 16 || captures != 282 {
+		t.Errorf("expected 16 stream parsers and 282 captures, found %d and %d", parsers, captures)
 	}
 }

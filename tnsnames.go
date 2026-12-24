@@ -74,7 +74,7 @@ func tnsNumber(key, s string) any {
 	}
 	return n * scale
 }
-func (d *descriptor) groups(parent string, depth int) (map[string]any, error) {
+func (d *descriptor) groups(parent string, depth int, insideAddress bool) (map[string]any, error) {
 	if depth > 128 {
 		return nil, errors.New("descriptor nesting exceeds 128")
 	}
@@ -88,7 +88,12 @@ func (d *descriptor) groups(parent string, depth int) (map[string]any, error) {
 		d.skip()
 		var v any
 		if strings.HasPrefix(d.text, "(") {
-			obj, err := d.groups(key, depth+1)
+			// Hops repeat addresses in JSON. An address containing another
+			// address would multiply that subtree at every source route.
+			if insideAddress && key == "address" {
+				return nil, errors.New("nested address in net service descriptor")
+			}
+			obj, err := d.groups(key, depth+1, insideAddress || key == "address")
 			if err != nil {
 				return nil, err
 			}
@@ -159,7 +164,7 @@ func parseTNS(ctx context.Context, b []byte, o Options) (any, error) {
 		for i, s := range aliases {
 			aliases[i] = strings.TrimSpace(s)
 		}
-		row, err := d.groups("", 0)
+		row, err := d.groups("", 0, false)
 		if err != nil {
 			return nil, err
 		}

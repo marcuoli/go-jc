@@ -39,10 +39,50 @@ func TestCatalog(t *testing.T) {
 	}
 }
 
+var malformed = map[string][]string{
+	"toml":     {"x = nan", "x = [1, +inf]"},
+	"lsblk":    {"NAME\u00a0SIZE\na 1\n"},
+	"dig":      {";; OPT SECTION:\nx\n"},
+	"ntpq":     {"a b\n| |x|\n", "a b when\n|x|y| |\n"},
+	"tnsnames": {"X=(description=(source_route=yes)(address=(source_route=yes)(address=(host=a))))", "X=(address=(extra=(address=(host=a))))"},
+}
+
+func TestStructuredFields(t *testing.T) {
+	for _, tc := range []struct{ parser, input, fragment string }{
+		{"nmcli", "TEAM.CONFIG: {\"id\":9007199254740993}\n", `"id":9007199254740993`},
+		{"ipconfig", "Adapters: x\nEthernet adapter Test:\n", `"name":"Test"`},
+		{"tnsnames", "X=(description=(source_route=yes)(address_list=(address=(host=a))(address=(host=b))))", `"hops":[{"host":"a"},{"host":"b"}]`},
+	} {
+		r, err := jc.Parse(tc.parser, []byte(tc.input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(r.Data)
+		if err != nil || !strings.Contains(string(b), tc.fragment) {
+			t.Errorf("%s: %s (%v)", tc.parser, b, err)
+		}
+	}
+}
+
+func TestMalformedCapture(t *testing.T) {
+	for name, inputs := range malformed {
+		for _, s := range inputs {
+			for _, raw := range []bool{false, true} {
+				if _, err := jc.Parse(name, []byte(s), jc.WithRaw(raw)); err == nil {
+					t.Errorf("%s raw=%v accepted %q", name, raw, s)
+				}
+			}
+		}
+	}
+}
+
 func FuzzCapture(f *testing.F) {
 	entries := jc.Catalog()
 	for i := range entries {
 		f.Add(uint8(i), "\n!\n0:\nNaN Inf\na b c\n\x00")
+		for _, s := range malformed[strings.TrimPrefix(entries[i].Argument, "--")] {
+			f.Add(uint8(i), s)
+		}
 	}
 	f.Fuzz(func(t *testing.T, idx uint8, input string) {
 		p := entries[int(idx)%len(entries)]

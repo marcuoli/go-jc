@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,29 @@ func buildVersion() string {
 		return info.Main.Version
 	}
 	return "development"
+}
+
+// Bound command output before the SDK receives it. Stop and reap the
+// child on overflow instead of parsing a truncated capture.
+func captureCommand(cmd *exec.Cmd, limit int64) ([]byte, error) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(stdout, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		err = fmt.Errorf("command output exceeds %d bytes", limit)
+	}
+	if err != nil {
+		_ = stdout.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, err
+	}
+	return data, cmd.Wait()
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
@@ -177,7 +201,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			cmd := exec.CommandContext(ctx, arg, args[i+1:]...)
 			cmd.Stdin = in
 			cmd.Stderr = stderr
-			b, err := cmd.Output()
+			b, err := captureCommand(cmd, 64<<20)
 			if err != nil {
 				if e, ok := err.(*exec.ExitError); ok {
 					status = e.ExitCode()
@@ -185,7 +209,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 					return fail(err)
 				}
 			}
-			in = strings.NewReader(string(b))
+			in = bytes.NewReader(b)
 			i = len(args)
 		}
 	}
@@ -252,13 +276,13 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 	}
 	res, err := jc.ParseReader(ctx, parser, in, opts...)
 	if err != nil {
-		return status + fail(err)
+		return fail(err)
 	}
 	if meta {
 		bounds.annotate(res.Parser, res.Data, true, false)
 	}
 	if err = encode(res.Data); err != nil {
-		return status + fail(err)
+		return fail(err)
 	}
 	return status
 }

@@ -40,7 +40,9 @@ func nmValue(row object, k, v string, raw bool) {
 		row[k] = object{"name": strings.TrimSpace(a), "value": number(strings.TrimSpace(b), raw)}
 	case k == "team_config" || k == "team_port_config":
 		var data any
-		if !raw && json.Unmarshal([]byte(v), &data) == nil {
+		decoder := json.NewDecoder(strings.NewReader(v))
+		decoder.UseNumber()
+		if !raw && json.Valid([]byte(v)) && decoder.Decode(&data) == nil {
 			row[k] = data
 		} else {
 			row[k] = v

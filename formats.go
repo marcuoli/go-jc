@@ -3,6 +3,7 @@ package jc
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -17,8 +18,14 @@ import (
 
 func parseTOML(_ context.Context, b []byte, _ Options) (any, error) {
 	var v map[string]any
-	err := toml.Unmarshal(b, &v)
-	return v, err
+	if err := toml.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	// TOML allows nan and infinities, which have no JSON representation.
+	if _, err := json.Marshal(v); err != nil {
+		return nil, fmt.Errorf("TOML document: %w", err)
+	}
+	return v, nil
 }
 
 func parseXML(ctx context.Context, b []byte, o Options) (any, error) {
