@@ -16,15 +16,23 @@ import (
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 func run(args []string, in io.Reader, out, stderr io.Writer) int {
-	fail := func(err error) int { fmt.Fprintln(stderr, err); return 100 }
+	debug, help := 0, 0
+	var parser string
+	fail := func(err error) int {
+		if debug > 0 {
+			fmt.Fprintf(stderr, "go-jc parser=%q error=%T\n", parser, err)
+		}
+		fmt.Fprintln(stderr, err)
+		return 100
+	}
 	ctx := context.Background()
-	enc := json.NewEncoder(out)
+	term := output(out)
+	enc := json.NewEncoder(term)
 	enc.SetEscapeHTML(false)
 	encode := enc.Encode
 	var opts []jc.Option
-	var parser string
 	var bounds lineRange
-	var meta, recoverLine, slurp, help, quiet bool
+	var meta, recoverLine, slurp, quiet bool
 	status := 0
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -33,7 +41,18 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			arg = args[i]
 		}
 		switch arg {
-		case "-m", "--monochrome", "-u", "--unbuffer":
+		case "-B", "--bash-comp", "-Z", "--zsh-comp", "-X", "--xonsh-comp":
+			if err := completion(out, arg); err != nil {
+				return fail(err)
+			}
+			return 0
+		case "-C", "--force-color":
+			term.force = true
+		case "-m", "--monochrome":
+			term.mono = true
+		case "-d", "--debug":
+			debug++
+		case "-u", "--unbuffer":
 			continue
 		case "-q", "--quiet":
 			recoverLine, quiet = quiet, true
@@ -60,7 +79,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 			return 0
 		case "-h", "--help":
-			help = true
+			help++
 		case "--list":
 			names, err := jc.Parsers()
 			if err != nil {
@@ -136,7 +155,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			if !known {
 				return fail(fmt.Errorf("unknown command %q", arg))
 			}
-			if help {
+			if help > 0 {
 				i = len(args)
 				continue
 			}
@@ -155,14 +174,20 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			i = len(args)
 		}
 	}
-	if help {
+	if help > 0 {
 		fmt.Fprintln(out, "go-jc [--auto | --PARSER] [-pryMs] [START:END] | go-jc COMMAND [ARGS...] | go-jc --list")
 		for _, p := range jc.Catalog() {
 			if parser == "" || p.Argument == "--"+parser {
 				fmt.Fprintln(out, p.Argument, p.Description)
+				if help > 1 || parser != "" {
+					fmt.Fprintf(out, "  version %s, streaming=%t, slurp=%t, commands=%v\n", p.Version, p.Streaming, p.Slurpable, p.Commands)
+				}
 			}
 		}
 		return 0
+	}
+	if debug > 1 {
+		fmt.Fprintf(stderr, "go-jc parser=%q slurp=%t meta=%t\n", parser, slurp, meta)
 	}
 	in, err := bounds.apply(in)
 	if err != nil {

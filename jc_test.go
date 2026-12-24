@@ -175,7 +175,14 @@ func TestReference(t *testing.T) {
 	}
 	// The reference stream reader requires two lines to detect line endings.
 	samples["nfsiostat-s"] = samples["nfsiostat"]
-	samples["tsv-ih-s"] += "c\td\n"
+	for _, name := range []string{"csv", "csv-ih", "tsv", "tsv-ih"} {
+		extra := "3\n4,5,6\n"
+		if strings.HasPrefix(name, "tsv") {
+			extra = strings.ReplaceAll(extra, ",", "\t")
+		}
+		samples[name] += extra
+		samples[name+"-s"] += extra
+	}
 	fixtures, err := os.ReadFile("testdata/commands.json")
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +205,7 @@ func TestReference(t *testing.T) {
 	}
 	const script = `import sys,jc,json,importlib.metadata
 assert importlib.metadata.version('jc')=='1.27.0'
-samples=json.load(sys.stdin)
+samples=json.load(sys.stdin.buffer)
 def parse(name,text,raw):
     parser=name.replace('-','_')
     if name.startswith('x509-'):

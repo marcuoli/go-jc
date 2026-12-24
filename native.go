@@ -266,6 +266,11 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 	if strings.HasPrefix(name, "tsv") {
 		d.Comma = '\t'
 	}
+	// jc follows csv.DictReader for headers, but numbers every row
+	// independently in ignore-header mode.
+	d.FieldsPerRecord = -1
+	d.LazyQuotes = true
+	ignoreHeader := strings.Contains(name, "-ih-")
 	var header []string
 	for {
 		if err := ctx.Err(); err != nil {
@@ -278,18 +283,27 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 		if err != nil {
 			return err
 		}
-		if header == nil {
-			if !strings.Contains(name, "-ih-") {
-				header = fields
-				continue
-			}
-			for i := range fields {
-				header = append(header, "c"+strconv.Itoa(i))
-			}
+		if !ignoreHeader && header == nil {
+			header = fields
+			continue
 		}
-		row := make(map[string]any, len(header))
-		for i, key := range header {
-			row[key] = fields[i]
+		row := make(map[string]any, len(fields))
+		if ignoreHeader {
+			for i, v := range fields {
+				row["c"+strconv.Itoa(i)] = v
+			}
+		} else {
+			for i, key := range header {
+				if i < len(fields) {
+					row[key] = fields[i]
+				} else {
+					row[key] = nil
+				}
+			}
+			// Python's None key is serialized as the string "null".
+			if len(fields) > len(header) {
+				row["null"] = fields[len(header):]
+			}
 		}
 		if err = emit(Record{Data: row}); err != nil {
 			return err

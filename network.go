@@ -326,7 +326,7 @@ func vpnStatus(ctx context.Context, b []byte, o Options) (any, error) {
 			}
 			for _, k := range []string{"connected_since", "updated", "last_reference"} {
 				if s, ok := row[k].(string); ok {
-					if t, e := time.ParseInLocation(time.ANSIC, s, time.Local); e == nil {
+					if t, e := time.ParseInLocation(time.ANSIC, s, o.Location); e == nil {
 						row[k+"_epoch"] = t.Unix()
 					}
 				}
