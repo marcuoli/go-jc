@@ -110,12 +110,16 @@ func rawTopProcess(columns []string, spans [][]int, line string) object {
 	return row
 }
 
-func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) error) error {
+func streamTop(ctx context.Context, r io.Reader, o Options, emit func(Record) error) error {
+	raw := o.Raw
 	scanner := bufio.NewScanner(contextReader{ctx, r})
 	scanner.Buffer(nil, 4<<20)
 	var row map[string]any
 	var columns []string
 	var spans [][]int
+	var sampleHeader string
+	var rejected error
+samples:
 	for n := 1; scanner.Scan(); n++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -127,14 +131,25 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 		line := strings.Join(f, " ")
 		invalid := fmt.Errorf("unsupported top layout at line %d", n)
 		if f[0] == "top" && (columns == nil || topHeader.MatchString(line)) {
-			if row != nil {
+			if rejected != nil {
+				// jc reports the line triggering a flush (the next header). Retain
+				// the failed sample's own header on the SDK error as well.
+				if err := o.rejected(scanner.Text(), &SampleError{Header: sampleHeader, Err: rejected}); err != nil {
+					return err
+				}
+			} else if row != nil {
 				if err := emit(Record{Data: row}); err != nil {
 					return err
 				}
 			}
+			row = nil
+			sampleHeader, rejected = scanner.Text(), nil
 			m := topHeader.FindStringSubmatch(line)
 			if m == nil {
-				return invalid
+				if err := o.rejected(scanner.Text(), invalid); err != nil {
+					return err
+				}
+				continue samples
 			}
 			columns = nil
 			row = map[string]any{"time": m[1], "uptime": m[2], "users": number(m[3], raw), "load_1m": rate(m[4], raw), "load_5m": rate(m[5], raw), "load_15m": rate(m[6], raw)}
@@ -149,8 +164,14 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 			}
 			continue
 		}
+		if rejected != nil {
+			continue
+		}
 		if row == nil {
-			return invalid
+			if err := o.rejected(scanner.Text(), invalid); err != nil {
+				return err
+			}
+			continue samples
 		}
 		if columns == nil && (f[0] == "PID" || f[0] == "COMMAND") {
 			columns = f
@@ -164,7 +185,10 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 				continue
 			}
 			if len(f) < len(columns) {
-				return invalid
+				if err := o.rejected(scanner.Text(), invalid); err != nil {
+					return err
+				}
+				continue samples
 			}
 			// Consume free-form columns without shifting the numeric suffix.
 			for j, k := range columns {
@@ -192,7 +216,12 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 			if !raw {
 				for i, k := range columns {
 					if k == "S" && procStates[f[i]] == "" {
-						return invalid
+						// A bad state invalidates this sample. Resume at the next header.
+						rejected = fmt.Errorf("KeyError: '%s'", f[i])
+						if o.recoverLine == nil || o.Strict {
+							return rejected
+						}
+						continue samples
 					}
 				}
 			}
@@ -212,14 +241,20 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 			keys = []string{"swap_total", "swap_free", "swap_used", "mem_available"}
 			row["swap_unit"] = f[0]
 		default:
-			return invalid
+			if err := o.rejected(scanner.Text(), invalid); err != nil {
+				return err
+			}
+			continue samples
 		}
 		values := topValues.FindAllString(line, -1)
 		if len(values) == 6 && f[0] == "Tasks:" {
 			values = append(values[:3], values[4:]...)
 		}
 		if len(values) != len(keys) {
-			return invalid
+			if err := o.rejected(scanner.Text(), invalid); err != nil {
+				return err
+			}
+			continue samples
 		}
 		for i, key := range keys {
 			if strings.HasPrefix(key, "tasks_") {
@@ -235,8 +270,21 @@ func streamTop(ctx context.Context, r io.Reader, raw bool, emit func(Record) err
 	if err := scanner.Err(); err != nil {
 		return err
 	}
+	if rejected != nil {
+		return o.rejected(sampleHeader, &SampleError{Header: sampleHeader, Err: rejected})
+	}
 	if row != nil {
 		return emit(Record{Data: row})
 	}
 	return nil
 }
+
+// SampleError identifies the rejected top sample even when the next
+// sample's header triggered delivery to WithStreamRecovery.
+type SampleError struct {
+	Header string
+	Err    error
+}
+
+func (e *SampleError) Error() string { return e.Err.Error() }
+func (e *SampleError) Unwrap() error { return e.Err }

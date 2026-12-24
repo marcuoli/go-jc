@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/mail"
 	"path"
 	"regexp"
@@ -16,10 +17,30 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-func parseTOML(_ context.Context, b []byte, _ Options) (any, error) {
+func finiteValues(v any) any {
+	switch x := v.(type) {
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil
+		}
+	case []any:
+		for i, value := range x {
+			x[i] = finiteValues(value)
+		}
+	case map[string]any:
+		for k, value := range x {
+			x[k] = finiteValues(value)
+		}
+	}
+	return v
+}
+func parseTOML(_ context.Context, b []byte, o Options) (any, error) {
 	var v map[string]any
 	if err := toml.Unmarshal(b, &v); err != nil {
 		return nil, err
+	}
+	if o.nullNonFinite {
+		finiteValues(v)
 	}
 	// TOML allows nan and infinities, which have no JSON representation.
 	if _, err := json.Marshal(v); err != nil {

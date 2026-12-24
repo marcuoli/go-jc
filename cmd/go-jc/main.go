@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	jc "github.com/marcuoli/go-jc"
@@ -57,22 +58,40 @@ func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 func run(args []string, in io.Reader, out, stderr io.Writer) int {
 	debug, help := 0, 0
 	var parser string
+	var md metadata
+	var procFiles [][]byte
+	var unknown []string
+	var binary, streaming, allowed, auto bool
+	var about, versionInfo, list bool
+	var shell string
+	var meta, recoverLine, slurp, quiet bool
+	warnings := func(lines ...string) {
+		if !quiet {
+			diagnostic(stderr, "Warning", lines...)
+		}
+	}
+	warn := func(s string) { warnings(s) }
+	failure := func(lines ...string) int { diagnostic(stderr, "Error", lines...); return min(md.status+100, 255) }
 	fail := func(err error) int {
 		if debug > 0 {
 			fmt.Fprintf(stderr, "go-jc parser=%q error=%T\n", parser, err)
 		}
-		fmt.Fprintln(stderr, err)
-		return 100
+		return failure(err.Error())
+	}
+	parseFail := func(err error, stream bool) int {
+		if debug > 0 || parser == "" || strings.HasPrefix(err.Error(), "input exceeds") || strings.Contains(err.Error(), "token too long") {
+			return fail(err)
+		}
+		return failure(parserDiagnostic(parser, err, stream, recoverLine)...)
 	}
 	ctx := context.Background()
 	term := output(out)
+	defer term.restore()
 	enc := json.NewEncoder(term)
 	enc.SetEscapeHTML(false)
 	encode := enc.Encode
-	var opts []jc.Option
-	var bounds lineRange
-	var meta, recoverLine, slurp, quiet bool
-	status := 0
+	opts := []jc.Option{jc.WithNullNonFinite(true)}
+	bounds := &md.lineRange
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if len(arg) > 2 && arg[0] == '-' && arg[1] != '-' && !strings.Contains(arg, ":") {
@@ -81,10 +100,9 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 		}
 		switch arg {
 		case "-B", "--bash-comp", "-Z", "--zsh-comp", "-X", "--xonsh-comp":
-			if err := completion(out, arg); err != nil {
-				return fail(err)
+			if shell == "" || arg == "-B" || arg == "--bash-comp" || (shell == "-X" || shell == "--xonsh-comp") && (arg == "-Z" || arg == "--zsh-comp") {
+				shell = arg
 			}
-			return 0
 		case "-C", "--force-color":
 			term.force = true
 		case "-m", "--monochrome":
@@ -100,34 +118,13 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 		case "-s", "--slurp":
 			slurp = true
 		case "-v", "--version":
-			fmt.Fprintf(out, "go-jc %s, targeting jc %s\n", buildVersion(), jc.ReferenceVersion)
-			return 0
+			versionInfo = true
 		case "-a", "--about":
-			entries := jc.Catalog()
-			streams, lines := 0, 0
-			for _, p := range entries {
-				if p.Streaming {
-					streams++
-				}
-				if p.Slurpable {
-					lines++
-				}
-			}
-			if err := encode(map[string]any{"name": "go-jc", "reference_version": jc.ReferenceVersion, "parser_count": len(entries), "standard_parser_count": len(entries) - streams, "streaming_parser_count": streams, "slurpable_parser_count": lines, "parsers": entries}); err != nil {
-				return fail(err)
-			}
-			return 0
+			about = true
 		case "-h", "--help":
 			help++
 		case "--list":
-			names, err := jc.Parsers()
-			if err != nil {
-				return fail(err)
-			}
-			for _, n := range names {
-				fmt.Fprintln(out, n)
-			}
-			return 0
+			list = true
 		case "-p", "--pretty":
 			enc.SetIndent("", "  ")
 		case "-r", "--raw":
@@ -156,10 +153,11 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 				if err != nil {
 					return err
 				}
-				_, err = out.Write(append([]byte("---\n"), b...))
+				_, err = term.writeYAML(b)
 				return err
 			}
 		case "--auto":
+			auto = true
 			parser = ""
 		case "--strict":
 			opts = append(opts, jc.WithStrict(true))
@@ -176,23 +174,67 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 		default:
 			if strings.Contains(arg, ":") && strings.Trim(arg, "0123456789-:") == "" {
 				var err error
-				bounds, err = parseRange(arg)
+				*bounds, err = parseRange(arg)
 				if err != nil {
 					return fail(err)
 				}
 				continue
 			}
 			if strings.HasPrefix(arg, "--") {
-				parser = strings.TrimPrefix(arg, "--")
+				if arg == "--" {
+					continue
+				}
+				name := strings.ReplaceAll(strings.TrimPrefix(arg, "--"), "_", "-")
+				if !knownParser(name) {
+					unknown = append(unknown, arg)
+					continue
+				}
+				if parser == "" {
+					parser = name
+				}
 				continue
 			}
-			if strings.HasPrefix(arg, "-") || parser != "" {
-				return fail(fmt.Errorf("unexpected argument %s", arg))
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			if len(unknown) > 0 {
+				continue
+			}
+			if parser != "" {
+				// Standard syntax ignores positional words after a named parser.
+				continue
+			}
+			if about || list || versionInfo || shell != "" {
+				i = len(args)
+				continue
+			}
+			md.command = args[i:]
+			if strings.HasPrefix(arg, "/proc/") {
+				parser = "proc"
+				if help > 0 {
+					i = len(args)
+					continue
+				}
+				if len(md.command) > 1 && (bounds.start != nil || bounds.end != nil) {
+					return fail(fmt.Errorf("cannot slice multiple /proc files"))
+				}
+				var err error
+				procFiles, err = readProc(md.command)
+				if err != nil {
+					return fail(err)
+				}
+				if len(procFiles) == 1 {
+					in = bytes.NewReader(procFiles[0])
+				} else {
+					slurp = true
+				}
+				i = len(args)
+				continue
 			}
 			var known bool
 			parser, known = jc.CommandParser(args[i:])
 			if !known {
-				return fail(fmt.Errorf("unknown command %q", arg))
+				return fail(fmt.Errorf("%q cannot be used with Magic syntax. Use \"go-jc -h\" for help.", arg))
 			}
 			if help > 0 {
 				i = len(args)
@@ -204,7 +246,7 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			b, err := captureCommand(cmd, 64<<20)
 			if err != nil {
 				if e, ok := err.(*exec.ExitError); ok {
-					status = e.ExitCode()
+					md.status = min(255, max(1, e.ExitCode()))
 				} else {
 					return fail(err)
 				}
@@ -213,76 +255,148 @@ func run(args []string, in io.Reader, out, stderr io.Writer) int {
 			i = len(args)
 		}
 	}
-	if help > 0 {
-		fmt.Fprintln(out, "go-jc [--auto | --PARSER] [-pryMs] [START:END] | go-jc COMMAND [ARGS...] | go-jc --list")
-		for _, p := range jc.Catalog() {
-			if parser == "" || p.Argument == "--"+parser {
-				fmt.Fprintln(out, p.Argument, p.Description)
-				if help > 1 || parser != "" {
-					fmt.Fprintf(out, "  version %s, streaming=%t, slurp=%t, commands=%v\n", p.Version, p.Streaming, p.Slurpable, p.Commands)
-				}
-			}
+	if len(unknown) > 0 {
+		return fail(fmt.Errorf("Unrecognized option(s): %s. Use \"go-jc -h\" for help.", strings.Join(unknown, ", ")))
+	}
+	if about {
+		if err := encode(aboutData()); err != nil {
+			return fail(err)
 		}
 		return 0
 	}
-	if debug > 1 {
-		fmt.Fprintf(stderr, "go-jc parser=%q slurp=%t meta=%t\n", parser, slurp, meta)
+	if help > 0 {
+		helpText(out, help, parser)
+		return 0
+	}
+	if versionInfo {
+		fmt.Fprintf(out, "go-jc %s, targeting jc %s\n", buildVersion(), jc.ReferenceVersion)
+		return 0
+	}
+	if shell != "" {
+		if err := completion(out, shell); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
+	if list {
+		names, err := jc.Parsers()
+		if err != nil {
+			return fail(err)
+		}
+		for _, n := range names {
+			fmt.Fprintln(out, n)
+		}
+		return 0
+	}
+	if parser == "" && !auto {
+		return fail(fmt.Errorf("Missing or incorrect arguments. Use \"go-jc -h\" for help."))
+	}
+	for _, p := range catalog {
+		if p.Argument == "--"+parser {
+			streaming, allowed = p.Streaming, p.Slurpable
+			binary = slices.Contains(p.Tags, "binary")
+			break
+		}
+	}
+	if !binary && parser != "" {
+		in = &textInput{r: bufio.NewReader(in)}
+	}
+	if !slurp || allowed {
+		platformWarning(parser, warnings)
 	}
 	in, err := bounds.apply(in)
 	if err != nil {
 		return fail(err)
 	}
 	if slurp {
-		allowed := false
-		for _, p := range jc.Catalog() {
-			if p.Argument == "--"+parser {
-				allowed = p.Slurpable
-			}
-		}
 		if !allowed {
-			return fail(fmt.Errorf("cannot slurp %q", parser))
+			return failure("Slurp option not available with the "+parser+" parser.", "Use \"go-jc -hhh\" to find compatible parsers.")
 		}
-		sc := bufio.NewScanner(in)
-		sc.Buffer(nil, 64<<20)
 		rows := []any{}
-		for sc.Scan() {
-			r, e := jc.Parse(parser, sc.Bytes(), opts...)
-			if e != nil {
-				return fail(e)
+		if len(procFiles) > 1 {
+			md.inputs = md.command
+			rows, err = procRows(md.command, procFiles, opts)
+			if err != nil {
+				return fail(err)
 			}
-			rows = append(rows, r.Data)
+		} else {
+			sc := bufio.NewScanner(in)
+			sc.Split(splitSlurp)
+			sc.Buffer(nil, 64<<20)
+			for sc.Scan() {
+				s := strings.TrimSpace(sc.Text())
+				if meta {
+					md.inputs = append(md.inputs, s)
+				}
+				r, e := jc.Parse(parser, []byte(s), opts...)
+				if e != nil {
+					return fail(e)
+				}
+				rows = append(rows, r.Data)
+			}
+			if err := sc.Err(); err != nil {
+				return fail(err)
+			}
 		}
-		if err := sc.Err(); err != nil {
-			return fail(err)
-		}
+		var data any = rows
 		if meta {
-			bounds.annotate(parser, rows, true, false)
+			data = md.applyTo(map[string]any{"result": rows}, parser, true, nil, warn)
 		}
-		if err := encode(rows); err != nil {
+		if err := encode(data); err != nil {
 			return fail(err)
 		}
-		return status
+		return md.status
 	}
-	if strings.HasSuffix(parser, "-s") && parser != "airport-s" {
-		if err := jc.Stream(ctx, parser, in, func(r jc.Record) error {
-			if meta || recoverLine {
-				bounds.annotate(parser, r.Data, meta, recoverLine)
-			}
-			return encode(r.Data)
-		}, opts...); err != nil {
-			return fail(err)
+	if streaming {
+		var writeErr error
+		if recoverLine {
+			opts = append(opts, jc.WithStreamRecovery(func(line string, cause error) error {
+				data := map[string]any{}
+				success := false
+				md.applyTo(data, parser, meta, &success, warn)
+				fields := data["_jc_meta"].(map[string]any)
+				fields["line"] = strings.TrimRight(line, " \t\r\n")
+				fields["error"] = streamMessage(parser, cause)
+				writeErr = encode(data)
+				return writeErr
+			}))
 		}
-		return status
+		if err := jc.Stream(ctx, parser, in, func(r jc.Record) error {
+			if !recoverLine {
+				warnLog(parser, r.Data, warn)
+			}
+			if recoverLine {
+				success := true
+				r.Data = md.applyTo(r.Data, parser, meta, &success, warn)
+			} else if meta {
+				r.Data = md.applyTo(r.Data, parser, true, nil, warn)
+			}
+			writeErr = encode(r.Data)
+			return writeErr
+		}, opts...); err != nil {
+			if writeErr != nil {
+				return fail(err)
+			}
+			return parseFail(err, true)
+		}
+		return md.status
 	}
 	res, err := jc.ParseReader(ctx, parser, in, opts...)
 	if err != nil {
-		return fail(err)
+		return parseFail(err, false)
+	}
+	if res.State == jc.Partial {
+		if rows, ok := res.Data.([]any); ok {
+			for _, r := range rows {
+				warnLog(res.Parser, r, warn)
+			}
+		}
 	}
 	if meta {
-		bounds.annotate(res.Parser, res.Data, true, false)
+		res.Data = md.applyTo(res.Data, res.Parser, true, nil, warn)
 	}
 	if err = encode(res.Data); err != nil {
 		return fail(err)
 	}
-	return status
+	return md.status
 }

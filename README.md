@@ -5,7 +5,10 @@ This development version targets [jc 1.27.0](https://github.com/kellyjonbrazil/j
 All 208 [catalog entries](docs/parsers.txt) have raw and processed comparison tests.
 The pinned fixture suite passes. Compatibility outside the tested inputs remains
 under review in issue #1.
-Use `jc.Catalog()` for upstream metadata and `jc.CommandParser(argv)` to resolve a
+Use `jc.ExtendedCatalog()` for the 53 additional Linux proc parsers and two
+deprecated airport parsers. For example, `jc.Parse("proc-pid-stat", data)`
+uses a known layout and `jc.Parse("proc", data)` detects the layout.
+Use `jc.Catalog()` for the default upstream metadata and `jc.CommandParser(argv)` to resolve a
 known command without executing it. Use the dashed spelling from the argument
 field, removing the leading `--`.
 
@@ -66,16 +69,60 @@ Only the CLI command form runs a program. It stops the child if stdout exceeds
 64 MiB. Pipe longer captures to a streaming parser. The command prefix must match the catalog.
 Arguments can have side effects. Never pass untrusted archives as command arguments.
 Use named parsers for known captures.
-Automatic detection uses the embedded [jsonize](https://github.com/nao1215/jsonize)
+Use `--auto` for automatic detection through the embedded [jsonize](https://github.com/nao1215/jsonize)
 registry. The runtime data snapshot in `registry.zip` contains the upstream manifest
 and parser definitions. Run `go generate .` after updating jsonize. The tests
 verify every file against the selected module. Additional commands appear in
 --list and may produce their own schemas.
 The SDK supports custom parsers through NewRegistry. It does not load Python plugins.
-Use `-C` to force ANSI colors for JSON, `-m` for monochrome and `-d` or `-dd`
+Use `-C` to force ANSI colors for JSON or YAML, `-m` for monochrome and `-d` or `-dd`
 for diagnostics. Generate completion scripts with `-B` (Bash), `-Z` (Zsh) or
-`-X` (Xonsh). These scripts list parser names and flags. Command-specific
-completion, native terminal behavior and exact diagnostics may differ from jc.
+`-X` (Xonsh). The scripts suggest options, parser names and command prefixes.
+Load the script in the interactive shell where you want completion.
+
+| Shell | Setup |
+| --- | --- |
+| Bash | `source <(go-jc -B)` |
+| Zsh | Run `autoload -Uz compinit && compinit`, then `source <(go-jc -Z)` |
+| Xonsh | Run `go-jc -X > go-jc.xsh`, then `source go-jc.xsh` |
+
+Help narrows suggestions to parsers. About mode offers output modifiers.
+After a command, further completion depends on the shell and its installed
+command definitions. Use `-hh` to see the
+extended catalog or `-hhh` to list parsers by category.
+
+The following examples use the development branch. On Linux, the CLI can
+read one or more paths under /proc directly. It rejects traversal and limits
+the combined input to 64 MiB.
+
+```sh
+go-jc -M /proc/uptime /proc/loadavg
+go-jc -sM --semver < versions.txt
+go-jc -qq --ls-s < listing.txt
+```
+
+`-M` adds parser and slice metadata. With `-sM`, the result and input list
+share one envelope. `-q` suppresses warnings. `-qq` also reports recoverable
+stream errors in `_jc_meta` and continues at the next record or sample.
+For SDK callers, `jc.WithStreamRecovery(func(line string, cause error) error)`
+receives rejected records in order. Return nil to continue or an error to
+stop. When a new top header triggers an error for the preceding sample,
+`line` identifies the triggering header as in jc. Use `errors.As` with
+`*jc.SampleError` to obtain the rejected sample’s own `Header`.
+Strict mode, I/O failures and consumer errors stop the stream.
+The CLI converts non-finite YAML and TOML numbers to null. SDK callers can
+opt in with `jc.WithNullNonFinite(true)`. The default SDK behavior rejects them.
+
+The CLI writes records directly, so `-u` needs no extra buffering change.
+Warnings use the upstream platform lists and can be suppressed with `-q`.
+Diagnostics escape control characters and respect `COLUMNS`. Tests compare
+wording after accounting for line wrapping and the `go-jc` program name.
+Debug output describes Go errors. Python traceback frames and third-party
+shell configuration are specific to their respective environments.
+
+Run `python3 cmd/go-jc/testdata/shells.py` on Linux with a trusted `go-jc`
+binary on PATH, Bash, Zsh and Xonsh installed. The optional test sends Tab
+keystrokes through pseudo-terminals using temporary home directories.
 
 ## Verification
 
@@ -88,7 +135,7 @@ with the SDK in the same run.
 
 Set JC_REFERENCE_ZIP to the unmodified upstream
 [v1.27.0 archive](https://github.com/kellyjonbrazil/jc/archive/refs/tags/v1.27.0.zip)
-and run `go test -count=1 -v -run 'TestUpstreamPairs|TestReference'`
+and run `go test -count=1 -v -run 'TestUpstreamPairs|TestReference|TestProcReference' ./...`
 with both reference variables set.
 
 - The buffered suite compares decoded JSON for 1,273 parser/input combinations
@@ -96,7 +143,12 @@ with both reference variables set.
   Some inputs exercise multiple parsers. Four amixer cases also check separate
   processed output. Selected wall-clock captures use America/Los_Angeles.
 - The streaming suite compares 282 captures in both modes across 16 parsers
-  against the installed reference. When jc rejects a capture it checks that
-  Go returns an error. Error wording and records emitted before failure can differ.
+  against the installed reference. It repeats both modes with recovery and
+  compares the order of successful records and rejected lines. Error wording
+  and records emitted before an unrecovered failure can differ.
+- The extended proc suite compares 221 parser/input combinations in both
+  modes, including direct selection, detection, empty inputs and kernel arguments.
+- CLI comparisons check decoded output and exit status for options, slices,
+  metadata, slurp, non-finite values and malformed input across all 21 streams.
 - The synthetic suite covers all 208 catalog names, including the remaining
   five streams. These checks do not exercise every option or input variant.

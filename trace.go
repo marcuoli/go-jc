@@ -43,6 +43,9 @@ func streamTrace(ctx context.Context, r io.Reader, raw, buffered bool, emit func
 			}
 			m := traceHeader.FindStringSubmatch(line)
 			if m == nil && (line[0] < '0' || line[0] > '9') {
+				if !buffered {
+					continue
+				}
 				return errors.New("invalid traceroute header")
 			}
 			header := object{"type": "header", "destination_ip": nil, "destination_name": nil, "max_hops": nil, "data_bytes": nil}

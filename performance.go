@@ -26,6 +26,7 @@ func performance(ctx context.Context, name string, r io.Reader, opts Options, em
 	zone := ""
 	input := bufio.NewScanner(contextReader{ctx, r})
 	input.Buffer(nil, 4<<20)
+	var epochWidth int
 	var columns []string
 	kind := ""
 	for line := 1; input.Scan(); line++ {
@@ -86,14 +87,19 @@ func performance(ctx context.Context, name string, r io.Reader, opts Options, em
 				if len(columns) == 0 {
 					continue
 				}
-				if strings.Trim(f[0], "0123456789") != "" {
-					return fmt.Errorf("invalid pidstat time on line %d", line)
+				// A short timestamp may be a continuation of a multiline process name.
+				if len(f[0]) < epochWidth || strings.Trim(f[0], "0123456789") != "" {
+					if err := opts.rejected(input.Text(), fmt.Errorf("invalid pidstat time on line %d", line)); err != nil {
+						return err
+					}
+					continue
 				}
 			}
 			if f[0] == "#" && f[len(f)-1] != "Command" {
 				continue
 			}
 			if f[0] == "#" {
+				epochWidth = 0
 				f = f[1:]
 				header = true
 			}
@@ -113,7 +119,13 @@ func performance(ctx context.Context, name string, r io.Reader, opts Options, em
 			continue
 		}
 		if len(columns) == 0 {
-			return fmt.Errorf("missing %s header before line %d", name, line)
+			if name == "mpstat-s" && !opts.buffered {
+				continue
+			}
+			if err := opts.rejected(input.Text(), fmt.Errorf("missing %s header before line %d", name, line)); err != nil {
+				return err
+			}
+			continue
 		}
 		if len(f) > len(columns) && columns[len(columns)-1] == "command" {
 			i := len(columns) - 1
@@ -124,8 +136,11 @@ func performance(ctx context.Context, name string, r io.Reader, opts Options, em
 			stamp = strings.Join(f[len(columns):], " ")
 			f = f[:len(columns)]
 		}
-		if len(f) != len(columns) {
-			return fmt.Errorf("unexpected %s column count on line %d", name, line)
+		if len(f) != len(columns) && !(name == "pidstat-s" && !opts.buffered && len(f)+1 == len(columns)) {
+			if err := opts.rejected(input.Text(), fmt.Errorf("unexpected %s column count on line %d", name, line)); err != nil {
+				return err
+			}
+			continue
 		}
 		row := map[string]any{}
 		if kind != "" {
@@ -154,7 +169,10 @@ func performance(ctx context.Context, name string, r io.Reader, opts Options, em
 				}
 			}
 		}
-		for i, k := range columns {
+		if name == "pidstat-s" && epochWidth == 0 {
+			epochWidth = len(f[0])
+		}
+		for i, k := range columns[:len(f)] {
 			if k == "command" || k == "device" || k == "disk" || name == "mpstat-s" && (k == "cpu" || k == "time" || k == "node") {
 				row[k] = f[i]
 			} else if strings.Contains(f[i], ".") {
@@ -285,8 +303,17 @@ func streamLS(ctx context.Context, r io.Reader, o Options, emit func(Record) err
 			continue
 		}
 		m := lsEntry.FindStringSubmatch(line)
-		if !o.buffered && (!long || m == nil && lsTotal.MatchString(line)) {
-			return fmt.Errorf("expected an ls -l record")
+		if !o.buffered && m == nil && (!long || lsTotal.MatchString(line) || strings.HasSuffix(line, ":")) {
+			if err := flush(); err != nil {
+				return err
+			}
+			if err := o.rejected(line, fmt.Errorf("expected an ls -l record")); err != nil {
+				return err
+			}
+			continue
+		}
+		if !o.buffered && m != nil {
+			long = true
 		}
 		if !long {
 			m = nil

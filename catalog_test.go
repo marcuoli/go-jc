@@ -77,7 +77,14 @@ func TestMalformedCapture(t *testing.T) {
 }
 
 func FuzzCapture(f *testing.F) {
-	entries := jc.Catalog()
+	fuzzCatalog(f, jc.Catalog())
+}
+
+func FuzzExtendedCapture(f *testing.F) {
+	fuzzCatalog(f, jc.ExtendedCatalog()[len(jc.Catalog()):])
+}
+
+func fuzzCatalog(f *testing.F, entries []jc.ParserInfo) {
 	for i := range entries {
 		f.Add(uint8(i), "\n!\n0:\nNaN Inf\na b c\n\x00")
 		for _, s := range malformed[strings.TrimPrefix(entries[i].Argument, "--")] {
