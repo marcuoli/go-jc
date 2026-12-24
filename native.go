@@ -1,6 +1,7 @@
 package jc
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/csv"
@@ -65,7 +66,7 @@ var native = map[string]Parser{
 	"csv": table("csv"), "csv-ih": table("csv-ih"), "tsv": table("tsv"), "tsv-ih": table("tsv-ih"),
 }
 
-func parseYAML(_ context.Context, b []byte, _ Options) (any, error) {
+func parseYAML(_ context.Context, b []byte, o Options) (any, error) {
 	docs := []any{}
 	d := yaml.NewDecoder(bytes.NewReader(b))
 	for {
@@ -74,6 +75,9 @@ func parseYAML(_ context.Context, b []byte, _ Options) (any, error) {
 			return docs, nil
 		} else if err != nil {
 			return nil, err
+		}
+		if o.nullNonFinite {
+			data = finiteValues(data)
 		}
 		// YAML permits non-string mapping keys and non-finite floats.
 		// Reject values that would fail later during archive serialization.
@@ -243,7 +247,7 @@ func table(name string) Parser {
 func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) error, opts ...Option) error {
 	switch name {
 	case "top-s":
-		return streamTop(ctx, r, options(opts).Raw, emit)
+		return streamTop(ctx, r, options(opts), emit)
 	case "rsync-s":
 		return streamRsync(ctx, r, options(opts), emit)
 	case "ping-s", "nfsiostat-s", "stat-s":
@@ -261,6 +265,36 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 	case "csv-s", "csv-ih-s", "tsv-s", "tsv-ih-s":
 	default:
 		return fmt.Errorf("unsupported stream %q", name)
+	}
+	if !options(opts).buffered {
+		// jc needs a second physical line to distinguish line endings. Replay
+		// the prefix through encoding/csv so quoted newlines stay in one record.
+		br := bufio.NewReader(contextReader{ctx, r})
+		var prefix bytes.Buffer
+		for {
+			part, err := br.ReadSlice('\n')
+			if prefix.Len()+len(part) > 64<<20 {
+				return fmt.Errorf("delimited header exceeds 64 MiB")
+			}
+			prefix.Write(part)
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			if err != nil && err != io.EOF {
+				return err
+			}
+			break
+		}
+		if prefix.Len() == 0 {
+			return nil
+		}
+		if _, err := br.Peek(1); err != nil {
+			if err == io.EOF {
+				return fmt.Errorf("Unable to detect line endings. Please try the non-streaming %s parser instead.", strings.ToUpper(name[:3]))
+			}
+			return err
+		}
+		r = io.MultiReader(&prefix, br)
 	}
 	d := csv.NewReader(contextReader{ctx, r})
 	if strings.HasPrefix(name, "tsv") {

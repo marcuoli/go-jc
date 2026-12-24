@@ -131,8 +131,11 @@ func streamLog(ctx context.Context, name string, r io.Reader, o Options, emit fu
 			continue
 		}
 		data := logEntry(name, line, o.Raw, o.Location)
-		if o.Strict && malformedLog(data) {
-			return fmt.Errorf("unrecognized %s record on line %d", name, lineNumber)
+		if (o.Strict || o.recoverLine != nil) && malformedLog(data) {
+			if err := o.rejected(line, fmt.Errorf("unrecognized %s record on line %d", name, lineNumber)); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := emit(Record{Data: data}); err != nil {
 			return err

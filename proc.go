@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+var weekday = regexp.MustCompile("\\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) ")
+var mapHeader = regexp.MustCompile("^[a-fA-F0-9]+-[a-fA-F0-9]+ +[r-][w-][x-]")
 var mountHeader = regexp.MustCompile("^[0-9]+ [0-9]+ [0-9]+:[0-9]+ ")
 var epollField = regexp.MustCompile("(tfd|events|data|pos|ino|sdev):[ \t]*([^ \t]+)")
 
@@ -22,10 +24,17 @@ func procSpecial(s string, raw bool) (any, string) {
 			break
 		}
 		num, flags, _ := strings.Cut(build, " ")
-		r := object{"version": version, "email": email, "gcc": compiler, "build": "#" + num, "flags": flags}
+		r := object{"version": version, "email": email, "gcc": strings.TrimSpace(compiler), "build": "#" + num, "flags": flags}
 		if i := strings.LastIndex(flags, " ("); i >= 0 && strings.HasSuffix(flags, ")") {
 			r["date"] = strings.TrimSuffix(flags[i+2:], ")")
 			r["flags"] = flags[:i]
+		}
+		if loc := weekday.FindStringIndex(flags); loc != nil && r["date"] == nil {
+			r["date"] = flags[loc[0]:]
+			r["flags"] = strings.TrimSpace(flags[:loc[0]])
+			if r["flags"] == "" {
+				r["flags"] = nil
+			}
 		}
 		return r, "version"
 	case strings.HasPrefix(s, "pos:") && strings.Contains(s, "\ntfd:"):
@@ -37,6 +46,9 @@ func procSpecial(s string, raw bool) (any, string) {
 			}
 			if k != "tfd" {
 				r[k] = number(strings.TrimSpace(v), raw)
+				if k == "flags" && !raw {
+					r[k], _ = strconv.ParseUint(strings.TrimSpace(v), 8, 64)
+				}
 				continue
 			}
 			event := object{}
@@ -123,7 +135,8 @@ func procSpecial(s string, raw bool) (any, string) {
 			}
 		}
 		return r, "fdinfo"
-	case strings.Contains(s, "\nVmFlags:"):
+	case mapHeader.MatchString(s):
+		smaps := strings.Contains(s, "\nVmFlags:")
 		rows := []any{}
 		var row object
 		for _, line := range strings.Split(s, "\n") {
@@ -141,6 +154,24 @@ func procSpecial(s string, raw bool) (any, string) {
 					}
 				}
 				row = object{"start": lo, "end": hi, "perms": perms, "offset": f[2], "maj": maj, "min": min, "inode": number(f[4], raw), "pathname": strings.Join(f[5:], " ")}
+				if raw {
+					row["perms"] = f[1]
+					if !smaps {
+						row = procFields("_address _perms _offset _dev _inode", f, true)
+						row["pathname"] = strings.Join(f[5:], " ")
+					}
+				}
+				if len(f) > 5 {
+					// Only the first five fields are whitespace-delimited. A pathname
+					// can contain spaces and Unicode separators.
+					tail := line
+					for _, field := range f[:5] {
+						_, tail, _ = strings.Cut(tail, field)
+					}
+					row["pathname"] = strings.TrimLeft(tail, " \t")
+				} else if !smaps {
+					delete(row, "pathname")
+				}
 				rows = append(rows, row)
 				continue
 			}
@@ -148,12 +179,16 @@ func procSpecial(s string, raw bool) (any, string) {
 				continue
 			}
 			k := strings.TrimSuffix(f[0], ":")
+			if raw {
+				row[k] = strings.Join(f[1:], " ")
+				continue
+			}
 			row[k] = number(f[1], raw)
 			if k == "VmFlags" {
 				row[k] = f[1:]
 				pretty := []string{}
 				for _, flag := range f[1:] {
-					v := map[string]string{"rd": "readable", "wr": "writeable", "ex": "executable", "sh": "shared", "mr": "may read", "mw": "may write", "me": "may execute", "ms": "may share", "dw": "disabled write to the mapped file", "sd": "soft-dirty flag"}[flag]
+					v := map[string]string{"nr": "swap space is not reserved for the area", "gd": "stack segment growns down", "pf": "pure PFN range", "io": "memory mapped I/O area", "de": "do not expand area on remapping", "dd": "do not include area into core dump", "ac": "area is accountable", "rd": "readable", "wr": "writeable", "ex": "executable", "sh": "shared", "mr": "may read", "mw": "may write", "me": "may execute", "ms": "may share", "dw": "disabled write to the mapped file", "sd": "soft-dirty flag"}[flag]
 					if v == "" {
 						v = flag
 					}
@@ -168,8 +203,11 @@ func procSpecial(s string, raw bool) (any, string) {
 		for _, line := range strings.Split(s, "\n") {
 			a, b, ok := strings.Cut(line, " - ")
 			f, t := strings.Split(a, " "), strings.SplitN(b, " ", 3)
-			if !ok || len(f) < 6 || len(t) < 3 {
+			if !ok || len(f) < 6 || len(t) < 2 {
 				continue
+			}
+			if len(t) == 2 {
+				t = append(t, "")
 			}
 			major, minor, _ := strings.Cut(f[2], ":")
 			optional := object{}
@@ -181,13 +219,29 @@ func procSpecial(s string, raw bool) (any, string) {
 				optional[k] = number(v, raw)
 			}
 			r := object{"mount_id": number(f[0], raw), "parent_id": number(f[1], raw), "maj": number(major, raw), "min": number(minor, raw), "root": f[3], "mount_point": f[4], "mount_options": strings.Split(f[5], ","), "optional_fields": optional, "fs_type": t[0], "mount_source": t[1]}
+			if raw {
+				r["mount_options"] = f[5]
+				r["optional_fields"] = strings.TrimPrefix(a, strings.Join(f[:6], " "))
+				if len(f) > 6 {
+					r["optional_fields"] = strings.Join(f[6:], " ") + " "
+				}
+				r["super_options"] = t[2]
+				if t[2] == "" {
+					r["super_options"] = nil
+				}
+				rows = append(rows, r)
+				continue
+			}
 			options := []string{}
 			fields := object{}
 			for _, opt := range mountOptions(t[2]) {
+				if opt == "" {
+					continue
+				}
 				if k, v, ok := strings.Cut(opt, "="); ok {
 					v = strings.ReplaceAll(strings.Trim(v, "\""), "\\042", "\"")
 					n := number(v, raw)
-					if strings.HasSuffix(v, "k") && raidNumber(v[:len(v)-1], false) != nil {
+					if len(v) > 1 && strings.ContainsAny(v[len(v)-1:], "kKMG") && raidNumber(v[:len(v)-1], false) != nil {
 						n = number(v[:len(v)-1], raw)
 					}
 					if old, seen := fields[k]; seen {
@@ -205,7 +259,9 @@ func procSpecial(s string, raw bool) (any, string) {
 					options = append(options, opt)
 				}
 			}
-			r["super_options"] = options
+			if len(options) > 0 {
+				r["super_options"] = options
+			}
 			if len(fields) > 0 {
 				r["super_options_fields"] = fields
 			}

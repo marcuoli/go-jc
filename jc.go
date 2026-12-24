@@ -57,13 +57,15 @@ func (r Result) Decode(dst any) error {
 }
 
 type Options struct {
-	buffered bool // Buffered parsers share scanners but may use different record schemas.
-	Location *time.Location
-	Strict   bool
-	Raw      bool
-	Platform string
-	Variant  string
-	MaxBytes int64
+	nullNonFinite bool
+	recoverLine   func(string, error) error
+	buffered      bool // Buffered parsers share scanners but may use different record schemas.
+	Location      *time.Location
+	Strict        bool
+	Raw           bool
+	Platform      string
+	Variant       string
+	MaxBytes      int64
 }
 type Option func(*Options)
 
@@ -75,6 +77,23 @@ func WithLocation(loc *time.Location) Option {
 		}
 	}
 }
+
+// WithStreamRecovery reports recoverable malformed records in input order.
+// Return nil to resume scanning. Reader, limit and consumer errors still stop Stream.
+func WithStreamRecovery(report func(line string, cause error) error) Option {
+	return func(o *Options) { o.recoverLine = report }
+}
+
+func (o Options) rejected(line string, cause error) error {
+	if o.recoverLine == nil || o.Strict {
+		return cause
+	}
+	return o.recoverLine(line, cause)
+}
+
+// WithNullNonFinite maps non-finite TOML and YAML numbers to JSON null.
+// By default the SDK reports an error so callers can detect data loss.
+func WithNullNonFinite(enabled bool) Option { return func(o *Options) { o.nullNonFinite = enabled } }
 
 func WithStrict(enabled bool) Option { return func(o *Options) { o.Strict = enabled } }
 
@@ -147,6 +166,11 @@ func Parsers() ([]string, error) {
 	names = append(names, "git-log-s", "mbox-s", "cef-s")
 	names = append(names, "csv-s", "csv-ih-s", "tsv-s", "tsv-ih-s")
 	names = append(names, "syslog-s", "syslog-bsd-s", "clf-s", "traceroute-s")
+	for _, p := range ExtendedCatalog() {
+		if p.Hidden {
+			names = append(names, strings.TrimPrefix(p.Argument, "--"))
+		}
+	}
 	for n := range native {
 		names = append(names, n)
 	}
@@ -215,8 +239,22 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 		}
 	}
 	var special any
-	if p == nil && name == "proc" && o.Variant == "" {
-		special, res.Variant = procSpecial(string(input), o.Raw)
+	if p == nil && o.Variant == "" && (name == "proc" || strings.HasPrefix(name, "proc-")) {
+		kind := strings.TrimPrefix(name, "proc-")
+		if name == "proc" {
+			kind = detectProc(string(input))
+		}
+		if kind != "" {
+			special, err = readProcData(ctx, kind, string(input), o.Raw)
+			if err != errProcUnknown {
+				res.Variant = kind
+			} else {
+				err = nil
+			}
+		}
+		if res.Variant == "" && name == "proc" {
+			special, res.Variant = procSpecial(string(input), o.Raw)
+		}
 	}
 	if p == nil && name == "df" && o.Variant == "" {
 		special, res.Variant, err = specialDF(input, o.Raw)

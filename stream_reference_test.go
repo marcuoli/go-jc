@@ -73,12 +73,17 @@ func TestReferenceStreams(t *testing.T) {
 			}
 			const reference = `import sys,json,jc
 assert jc.__version__=="1.27.0"
-def parse(text,raw):
+def parse(text,raw,recover):
     try:
-        return list(jc.parse(sys.argv[1],text.splitlines(True),raw=raw,quiet=True))
+        rows=list(jc.parse(sys.argv[1],text.splitlines(True),raw=raw,quiet=True,ignore_exceptions=recover))
+        if recover:
+            for i,row in enumerate(rows):
+                meta=row.pop('_jc_meta',{})
+                if meta.get('success') is False: rows[i]={'rejected_line':meta['line']}
+        return rows
     except (jc.exceptions.ParseError, IndexError, KeyError):
         return None
-print(json.dumps({k:[parse(v,r) for r in (False,True)] for k,v in json.load(sys.stdin.buffer).items()}))`
+print(json.dumps({k:[parse(v,r,recover) for recover in (False,True) for r in (False,True)] for k,v in json.load(sys.stdin.buffer).items()}))`
 			data, err := json.Marshal(samples)
 			if err != nil {
 				t.Fatal(err)
@@ -95,13 +100,20 @@ print(json.dumps({k:[parse(v,r) for r in (False,True)] for k,v in json.load(sys.
 				t.Fatal(err)
 			}
 			for k, s := range samples {
-				if len(expected[k]) != 2 {
+				if len(expected[k]) != 4 {
 					t.Fatal("missing reference for", k)
 				}
 				for mode, w := range expected[k] {
-					t.Run(k+[]string{"/processed", "/raw"}[mode], func(t *testing.T) {
+					t.Run(k+[]string{"/processed", "/raw", "/recover", "/recover-raw"}[mode], func(t *testing.T) {
 						rows := []any{}
-						err := jc.Stream(t.Context(), name, strings.NewReader(s), func(r jc.Record) error { rows = append(rows, r.Data); return nil }, jc.WithRaw(mode == 1))
+						opts := []jc.Option{jc.WithRaw(mode%2 == 1)}
+						if mode >= 2 {
+							opts = append(opts, jc.WithStreamRecovery(func(line string, _ error) error {
+								rows = append(rows, map[string]string{"rejected_line": strings.TrimRight(line, " \r\n\t")})
+								return nil
+							}))
+						}
+						err := jc.Stream(t.Context(), name, strings.NewReader(s), func(r jc.Record) error { rows = append(rows, r.Data); return nil }, opts...)
 						if string(w) == "null" {
 							if err == nil {
 								t.Error("reference rejects this stream")

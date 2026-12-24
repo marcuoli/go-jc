@@ -3,28 +3,92 @@ package main
 import (
 	"bytes"
 	"fmt"
-	jc "github.com/marcuoli/go-jc"
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 func completion(w io.Writer, shell string) error {
-	words := strings.Fields("--about --force-color --debug --help --monochrome --meta-out --pretty --quiet --raw --slurp --unbuffer --version --yaml-out --bash-comp --zsh-comp --xonsh-comp --list --auto --strict --variant --platform")
-	for _, p := range jc.Catalog() {
+	flags := "-a -B -C -d -dd -h -hh -hhh -m -M -p -q -qq -r -s -u -v -X -y -Z --about --force-color --debug --help --monochrome --meta-out --pretty --quiet --raw --slurp --unbuffer --version --yaml-out --bash-comp --zsh-comp --xonsh-comp --list --auto --strict --variant --platform"
+	words := strings.Fields(flags)
+	safe := regexp.MustCompile("^[a-zA-Z0-9_./+-]+$")
+	for _, p := range catalog {
+		if p.Deprecated {
+			continue
+		}
 		words = append(words, p.Argument)
+		for _, cmd := range p.Commands {
+			if f := strings.Fields(cmd); len(f) > 0 && safe.MatchString(f[0]) {
+				words = append(words, f[0])
+			}
+		}
 	}
-	list := strings.Join(words, " ")
+	slices.Sort(words)
+	list := strings.Join(slices.Compact(words), " ")
 	var script string
 	switch shell {
 	case "-B", "--bash-comp":
-		script = "complete -W '" + list + "' go-jc\n"
+		script = `_go_jc() {
+    local choices='@list' i word
+    for ((i=1;i<COMP_CWORD;i++)); do
+        word=${COMP_WORDS[i]}
+        case "$word" in
+            --variant|--platform) ((i+=1)) ;;
+            --*) case " @flags " in *" $word "*) ;; *) choices='@flags' ;; esac ;;
+            -*) ;;
+            *) COMPREPLY=(); return ;;
+        esac
+    done
+    COMPREPLY=()
+    while IFS= read -r word; do
+        COMPREPLY+=("$word")
+    done < <(compgen -W "$choices" -- "${COMP_WORDS[COMP_CWORD]}")
+}
+complete -o default -F _go_jc go-jc
+`
 	case "-Z", "--zsh-comp":
-		script = "#compdef go-jc\n_arguments '*:option:(" + list + ")'\n"
+		script = `#compdef go-jc
+_go_jc() {
+    local -a choices
+    local word
+    choices=(@list)
+    for word in "${words[@]:1:$((CURRENT-2))}"; do
+        case "$word" in
+            --*) case " @flags " in *" $word "*) ;; *) choices=(@flags) ;; esac ;;
+            -*) ;;
+            *) _files; return ;;
+        esac
+    done
+    compadd -- "${choices[@]}" || _files
+}
+if [[ $ZSH_EVAL_CONTEXT == *:file ]]; then
+    compdef _go_jc go-jc
+else
+    _go_jc
+fi
+`
 	default:
-		script = "from xonsh.completers.tools import contextual_completer\n@contextual_completer\ndef _go_jc(ctx):\n    cmd = ctx.command\n    if cmd and cmd.args and cmd.args[0].value == 'go-jc':\n        return {s for s in '" + list + "'.split() if s.startswith(cmd.prefix)}\n__xonsh__.completers['go-jc'] = _go_jc\n"
+		script = `from xonsh.completers.tools import contextual_completer
+@contextual_completer
+def _go_jc(ctx):
+    cmd = ctx.command
+    if not cmd or not cmd.args or cmd.args[0].value != 'go-jc':
+        return
+    flags = '@flags'.split()
+    choices = '@list'.split()
+    for arg in cmd.args[1:cmd.arg_index]:
+        if not arg.value.startswith('-'):
+            return
+        if arg.value.startswith('--') and arg.value not in flags:
+            choices = flags
+    return {s for s in choices if s.startswith(cmd.prefix)}
+__xonsh__.completers['go-jc'] = _go_jc
+`
 	}
+	script = strings.NewReplacer("@flags", flags, "@list", list).Replace(script)
 	_, err := io.WriteString(w, script)
 	return err
 }
@@ -33,13 +97,14 @@ type terminal struct {
 	io.Writer
 	force, mono, tty bool
 	colors           [4]string
+	restore          func()
 }
 
 func output(w io.Writer) *terminal {
-	t := &terminal{Writer: w, colors: [4]string{"34", "90", "35", "32"}}
+	t := &terminal{Writer: w, restore: func() {}, colors: [4]string{"34", "90", "35", "32"}}
 	if file, ok := w.(*os.File); ok {
-		info, err := file.Stat()
-		t.tty = err == nil && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+		t.tty, t.restore = consoleMode(file)
+		t.tty = t.tty && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 	}
 	if palette := strings.Split(os.Getenv("JC_COLORS"), ","); len(palette) == 4 {
 		for i, name := range palette {
@@ -62,9 +127,20 @@ func output(w io.Writer) *terminal {
 // before numbers so escapes and digits inside strings stay in one token.
 var token = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"[ \\t]*:?|true|false|null|-?[0-9]+(?:\\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?")
 
+var controls = regexp.MustCompile("[\\x7f-\\x9f]")
+
 func (t *terminal) Write(p []byte) (int, error) {
+	size := len(p)
+	p = controls.ReplaceAllFunc(p, func(b []byte) []byte { r, _ := utf8.DecodeRune(b); return fmt.Appendf(nil, "\\u%04x", r) })
 	if !t.force && (!t.tty || t.mono) {
-		return t.Writer.Write(p)
+		n, err := t.Writer.Write(p)
+		if err != nil {
+			return 0, err
+		}
+		if n != len(p) {
+			return 0, io.ErrShortWrite
+		}
+		return size, nil
 	}
 	data := token.ReplaceAllFunc(p, func(b []byte) []byte {
 		i := 1
@@ -85,5 +161,14 @@ func (t *terminal) Write(p []byte) (int, error) {
 	if n != len(data) {
 		return 0, io.ErrShortWrite
 	}
-	return len(p), nil
+	return size, nil
+}
+
+var yamlKey = regexp.MustCompile(`(?m)^([ -]*)("(?:[^"\\]|\\.)*"|[^:\n]+):([ \n]|$)`)
+
+func (t *terminal) writeYAML(b []byte) (int, error) {
+	if t.force || t.tty && !t.mono {
+		b = yamlKey.ReplaceAll(b, []byte("${1}\x1b["+t.colors[0]+"m${2}\x1b[0m:${3}"))
+	}
+	return t.Writer.Write(append([]byte("---\n"), b...))
 }

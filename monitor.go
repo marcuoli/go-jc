@@ -68,6 +68,7 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 		current = nil
 		return emit(Record{Data: item})
 	}
+records:
 	for n := 1; scanner.Scan(); n++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -112,6 +113,12 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				bsd = true
 				continue
 			}
+			if dest == "" && !o.buffered && !strings.HasPrefix(line, "WARNING:") {
+				if err := o.rejected(scanner.Text(), errors.New("Could not detect ping OS")); err != nil {
+					return err
+				}
+				continue
+			}
 			if strings.HasPrefix(line, "---") || strings.HasPrefix(line, "pipe ") || strings.HasPrefix(line, "WARNING:") {
 				continue
 			}
@@ -142,7 +149,10 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 			if (f[0] == "rtt" || f[0] == "round-trip") && current != nil && len(f) >= 4 {
 				values := strings.Split(f[3], "/")
 				if len(values) < 3 || len(values) > 4 {
-					return invalid
+					if err := o.rejected(scanner.Text(), invalid); err != nil {
+						return err
+					}
+					continue records
 				}
 				current["round_trip_ms_stddev"] = nil
 				for i, k := range []string{"min", "avg", "max", "stddev"} {
@@ -208,7 +218,10 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				reply["icmp_seq"] = number(m[2], raw)
 			case strings.Contains(line, " bytes from ") && !pingDetail.MatchString(line):
 				if !o.buffered {
-					return invalid
+					if err := o.rejected(scanner.Text(), invalid); err != nil {
+						return err
+					}
+					continue records
 				}
 				reply = object{"type": "unparsable_line", "unparsed_line": line}
 			case pingDetail.MatchString(line):
@@ -225,7 +238,10 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				case "destination_host_unreachable", "time_to_live_exceeded", "frag_needed_and_df_set", "redirect_type_of_service_and_host", "destination_host_unreachable_for_type_of_service", "communication_prohibited_by_filter", "no_route_to_destination", "destination_administratively_unreachable", "destination_unreachable_beyond_scope", "packet_too_big", "destination_unreachable_bad_code", "destination_unreachable_address_unreachable", "destination_unreachable_no_route", "time_exceeded_hop_limit":
 					if !o.buffered {
 						if !bsd {
-							return invalid
+							if err := o.rejected(scanner.Text(), invalid); err != nil {
+								return err
+							}
+							continue records
 						}
 						reply = object{"type": kind, "response_ip": m[2], "response_bytes": number(m[1], raw), "destination_ip": dest}
 						break
@@ -237,7 +253,10 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 					continue
 				default:
 					if !o.buffered {
-						return invalid
+						if err := o.rejected(scanner.Text(), invalid); err != nil {
+							return err
+						}
+						continue records
 					}
 					reply = object{"type": "unparsable_line", "unparsed_line": line}
 				}
@@ -302,7 +321,10 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				}
 				ts, err := time.Parse("2006-01-02 15:04:05 -0700", s)
 				if err != nil {
-					return invalid
+					if err := o.rejected(scanner.Text(), invalid); err != nil {
+						return err
+					}
+					continue records
 				}
 				current[key+"_epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, o.Location).Unix()
 				if strings.HasSuffix(s, "+0000") {
@@ -333,7 +355,10 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 					return err
 				}
 			} else {
-				return invalid
+				if err := o.rejected(scanner.Text(), invalid); err != nil {
+					return err
+				}
+				continue records
 			}
 		case "nfsiostat-s":
 			if line == "No NFS mount points were found" {
@@ -346,7 +371,10 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				current = map[string]any{"filesystem": device, "mount": strings.TrimSuffix(mount, ":")}
 				section = ""
 			} else if current == nil {
-				return invalid
+				if err := o.rejected(line, invalid); err != nil {
+					return err
+				}
+				continue records
 			} else if f[0] == "ops/s" {
 				section = "ops"
 			} else if f[0] == "read:" || f[0] == "write:" || f[0] == "getattr:" || f[0] == "access:" || f[0] == "lookup:" || f[0] == "readdir:" {
@@ -355,7 +383,11 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				current["ops_sec"] = rate(f[0], raw)
 				current["rpc_bklog"] = rate(f[1], raw)
 			} else if section == "ops" && !o.buffered {
-				return invalid
+				section = ""
+				if err := o.rejected(line, fmt.Errorf("ParseError: %v: unexpected number of fields", current["mount"])); err != nil {
+					return err
+				}
+				continue records
 			} else if section != "" && section != "ops" && len(f) >= 7 && strings.HasPrefix(f[4], "(") {
 				row := map[string]any{"ops_sec": rate(f[0], raw), "kb_sec": rate(f[1], raw), "kb_op": rate(f[2], raw), "retrans": number(f[3], raw), "retrans_percent": rate(strings.Trim(f[4], "()%"), raw), "avg_rtt_ms": rate(f[5], raw), "avg_exe_ms": rate(f[6], raw)}
 				if len(f) > 7 {
@@ -368,6 +400,11 @@ func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func
 				current[section] = row
 				section = ""
 			} else {
+				if section != "" && section != "ops" && !o.buffered {
+					if err := o.rejected(line, fmt.Errorf("ParseError: %v: could not parse %s values", current["mount"], section)); err != nil {
+						return err
+					}
+				}
 				section = ""
 			}
 		default:

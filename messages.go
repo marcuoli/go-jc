@@ -52,7 +52,13 @@ func streamMessages(ctx context.Context, name string, r io.Reader, o Options, em
 			if line == "" {
 				continue
 			}
-			return errors.New("missing message header")
+			if name == "mbox-s" && !o.buffered {
+				continue
+			}
+			if err := o.rejected(line, errors.New("missing message header")); err != nil {
+				return err
+			}
+			continue
 		}
 		if block.Len()+len(line) > 16<<20 {
 			return errors.New("message exceeds 16 MiB")

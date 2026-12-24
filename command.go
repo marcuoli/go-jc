@@ -136,7 +136,7 @@ func clockData(name string) Parser {
 			return r, nil
 		case "uptime":
 			var row object
-			err := streamTop(ctx, strings.NewReader("top - "+text), o.Raw, func(r Record) error { row, _ = r.Data.(object); return nil })
+			err := streamTop(ctx, strings.NewReader("top - "+text), o, func(r Record) error { row, _ = r.Data.(object); return nil })
 			if err != nil {
 				return nil, err
 			}
