@@ -222,7 +222,9 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 	switch name {
 	case "top-s":
 		return streamTop(ctx, r, options(opts).Raw, emit)
-	case "ping-s", "nfsiostat-s", "rsync-s", "stat-s":
+	case "rsync-s":
+		return streamRsync(ctx, r, options(opts), emit)
+	case "ping-s", "nfsiostat-s", "stat-s":
 		return monitor(ctx, name, r, options(opts).Raw, emit)
 	case "vmstat-s", "iostat-s", "mpstat-s", "pidstat-s":
 		return performance(ctx, name, r, options(opts), emit)

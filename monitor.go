@@ -20,8 +20,6 @@ var pingStats = regexp.MustCompile(`^(\d+) packets transmitted, (\d+) (?:packets
 var ping6Start = regexp.MustCompile(`^PING6\((\d+)=.*?\) (\S+) --> (\S+)`)
 var pingError = regexp.MustCompile(`^From (?:\S+ )?\(?([^ )]+)\)? icmp_seq=(\d+) (.+)`)
 var pingDetail = regexp.MustCompile(`^(\d+) bytes from (?:\S+ )?\(?([^ )]+)\)?: (.+)`)
-var transfer = regexp.MustCompile("^sent ([0-9,]+) bytes +received ([0-9,]+) bytes +([0-9.,]+) bytes/sec$")
-var totals = regexp.MustCompile("^total size is ([0-9,]+) +speedup is ([0-9.]+)")
 var fileSize = regexp.MustCompile("^Size: +([0-9]+) +Blocks: +([0-9]+) +IO Block: +([0-9]+) +(.+)$")
 var statAccess = regexp.MustCompile("^Access: +\\(([^/]+)/([^)]+)\\) +Uid: +\\( *([0-9]+)/ *([^)]+)\\) +Gid: +\\( *([0-9]+)/ *([^)]+)\\)")
 
@@ -193,16 +191,6 @@ func monitor(ctx context.Context, name string, r io.Reader, raw bool, emit func(
 			}
 			if err := emit(Record{Data: reply}); err != nil {
 				return err
-			}
-		case "rsync-s":
-			if m := transfer.FindStringSubmatch(line); m != nil {
-				current = map[string]any{"type": "summary", "sent": number(strings.ReplaceAll(m[1], ",", ""), raw), "received": number(strings.ReplaceAll(m[2], ",", ""), raw), "bytes_sec": rate(strings.ReplaceAll(m[3], ",", ""), raw)}
-			} else if m := totals.FindStringSubmatch(line); m != nil && current != nil {
-				current["total_size"] = number(strings.ReplaceAll(m[1], ",", ""), raw)
-				current["speedup"] = rate(m[2], raw)
-				if err := flush(); err != nil {
-					return err
-				}
 			}
 		case "stat-s":
 			if strings.HasPrefix(line, "File:") {

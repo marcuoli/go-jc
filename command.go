@@ -14,6 +14,7 @@ import (
 func capture(name string) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
 		result := object{}
+		var transfers []any
 		rows := []any{}
 		err := Stream(ctx, name+"-s", bytes.NewReader(b), func(r Record) error {
 			item, ok := r.Data.(object)
@@ -38,9 +39,11 @@ func capture(name string) Parser {
 				delete(item, "pattern")
 				rename(item, "response_bytes", "bytes")
 			case "rsync":
-				if item["type"] == "summary" {
-					delete(item, "type")
-					result["summary"] = item
+				summary := item["type"] == "summary"
+				delete(item, "type")
+				if summary {
+					transfers = append(transfers, object{"summary": item, "files": rows})
+					rows = []any{}
 					return nil
 				}
 			}
@@ -70,8 +73,10 @@ func capture(name string) Parser {
 			result["responses"] = rows
 			return result, nil
 		case "rsync":
-			result["files"] = rows
-			return []any{result}, nil
+			if len(rows) > 0 || len(transfers) == 0 {
+				transfers = append(transfers, object{"summary": object{}, "files": rows})
+			}
+			return transfers, nil
 		}
 		return rows, nil
 	}
