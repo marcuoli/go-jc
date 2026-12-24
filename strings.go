@@ -76,6 +76,9 @@ func parseURL(_ context.Context, b []byte, _ Options) (any, error) {
 		row["port"] = number(u.Port(), false)
 	}
 	if p := u.EscapedPath(); p != "" {
+		if u.Host == "" && strings.HasPrefix(p, "//") {
+			p = "/" + strings.TrimLeft(p, "/")
+		}
 		maps.Copy(row, pathData(p).(map[string]any))
 		row["path_list"] = strings.FieldsFunc(p, func(c rune) bool { return c == '/' })
 		if row["extension"] == "" {

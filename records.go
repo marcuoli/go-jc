@@ -19,7 +19,19 @@ func readBlocks(name string) Parser {
 				continue
 			}
 			row := map[string]any{}
+			if name == "pkg-index-deb" {
+				block = strings.NewReplacer("\n ", "  ", "\n\t", "  ").Replace(block)
+			}
 			if name == "jar-manifest" {
+				if strings.HasSuffix(strings.TrimSpace(block), "archives were successfully processed.") {
+					continue
+				}
+				if strings.HasPrefix(block, "Archive:") {
+					lines := strings.Split(block, "\n")
+					if len(lines) > 1 && strings.HasPrefix(strings.TrimSpace(lines[1]), "inflating:") {
+						block = strings.Join(append(lines[:1], lines[2:]...), "\n")
+					}
+				}
 				block = strings.ReplaceAll(block, "\n ", "")
 			}
 			for _, line := range strings.Split(strings.TrimSpace(block), "\n") {
@@ -41,19 +53,54 @@ func readBlocks(name string) Parser {
 					return nil, errors.New("expected header name and value")
 				}
 				v = strings.TrimSpace(v)
+				if name == "pkg-index-deb" {
+					key := fieldKey(k)
+					if key == "description" {
+						v, _, _ = strings.Cut(v, "  ")
+					}
+					if key == "description_en" {
+						key = "description"
+					}
+					row[key] = v
+					if !o.Raw {
+						switch key {
+						case "size", "installed_size":
+							row[key] = number(v, false)
+						case "depends", "conflicts", "suggests", "recommends", "replaces", "breaks", "pre_depends", "tag", "enhances":
+							items := strings.Split(v, ",")
+							for j := range items {
+								items[j] = strings.TrimSpace(items[j])
+							}
+							row[key] = items
+						}
+					}
+					continue
+				}
 				if name == "pkg-index-apk" {
 					if o.Raw {
 						row[k] = v
 						continue
 					}
-					key := map[string]string{"P": "package", "V": "version", "A": "architecture", "T": "description", "S": "package_size", "I": "installed_size", "D": "dependencies", "L": "license", "U": "url", "o": "origin", "m": "maintainer", "C": "checksum"}[k]
+					key := map[string]string{"P": "package", "V": "version", "A": "architecture", "T": "description", "S": "package_size", "I": "installed_size", "D": "dependencies", "L": "license", "U": "url", "o": "origin", "m": "maintainer", "C": "checksum", "t": "build_time", "c": "commit", "p": "provides", "i": "install_if", "k": "provider_priority"}[k]
 					if key == "" {
 						key = k
 					}
 					switch k {
-					case "S", "I":
+					case "S", "I", "t", "k":
 						row[key] = number(v, false)
-					case "D":
+					case "m":
+						if !strings.HasSuffix(v, ">") {
+							row[key] = map[string]any{"name": v}
+							continue
+						}
+						idx := strings.LastIndex(v, "<")
+						if idx < 0 {
+							row[key] = map[string]any{"name": v}
+							continue
+						}
+						name, email := v[:idx], v[idx+1:]
+						row[key] = map[string]any{"name": strings.TrimSpace(name), "email": strings.TrimSuffix(email, ">")}
+					case "D", "p", "i":
 						row[key] = strings.Fields(v)
 					default:
 						row[key] = v
@@ -173,8 +220,11 @@ func records(name string) Parser {
 				row["architecture"] = f[3]
 				row["description"] = strings.Join(f[4:], " ")
 				if !o.Raw {
+					if strings.HasSuffix(f[0], "R") {
+						row["error"] = "reinstall required"
+					}
 					row["desired"] = map[byte]string{'i': "install", 'r': "remove", 'p': "purge", 'h': "hold", 'u': "unknown"}[f[0][0]]
-					row["status"] = map[byte]string{'i': "installed", 'n': "not-installed", 'c': "config-files", 'U': "unpacked"}[f[0][1]]
+					row["status"] = map[byte]string{'i': "installed", 'n': "not installed", 'c': "config-files", 'U': "unpacked", 'W': "trigger await", 't': "trigger pending", 'F': "half-configured", 'H': "half-installed", 'h': "half installed"}[f[0][1]]
 				}
 			case "hash":
 				if f[0] == "hits" {
@@ -227,7 +277,7 @@ func records(name string) Parser {
 					return nil, bad
 				}
 				row["job_number"] = number(strings.Trim(f[0], "[]+-"), o.Raw)
-				row["history"] = nil
+
 				if strings.HasSuffix(f[0], "+") {
 					row["history"] = "current"
 				} else if strings.HasSuffix(f[0], "-") {
@@ -260,7 +310,12 @@ func records(name string) Parser {
 				} else {
 					row["path"] = nil
 				}
-				row["node"] = line[j+1:]
+				row["node"] = nullable(line[j+1:])
+				if strings.HasPrefix(line, "find: ") {
+					row["node"] = nil
+					row["path"] = nil
+					row["error"] = line
+				}
 			case "os-prober":
 				parts := strings.SplitN(line, ":", 4)
 				if len(parts) != 4 {

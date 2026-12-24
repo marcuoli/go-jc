@@ -10,23 +10,29 @@ import (
 	"time"
 )
 
-var bsdLine = regexp.MustCompile("^(?:<([0-9]+)>)?([A-Z][a-z]{2} +[0-9]+ [0-9:]+) ([^ ]+) ([^ :\\[]+)(.*)$")
-var sysLine = regexp.MustCompile("^<([0-9]+)>([0-9]+) ([^ ]+) ([^ ]+) ([^ ]+) ([^ ]+) ([^ ]+) (-|(?:\\[.*\\])+)(?: (.*))?$")
+var bsdLine = regexp.MustCompile("^(?:<([0-9]+)>)?([A-Z][a-z]{2} +[0-9]+ [0-9:]+) ([^ ]+) ([^ :(\\[]+)(.*)$")
+var sysLine = regexp.MustCompile("^(?:<([0-9]+)>)?(?:([0-9]+) )?([^ ]+) ([^ ]+) ([^ ]+) ([^ ]+) ([^ ]+) (.*)$")
 var accessLine = regexp.MustCompile(`^(\S+) (\S+) (\S+) \[([^\]]+)\] "([^"]*)" (\S+) (\S+)(?: "([^"]*)" "([^"]*)")?(.*)$`)
 
-func logEntry(name, line string, raw bool) map[string]any {
+func logEntry(name, line string, raw bool, loc *time.Location) map[string]any {
 	invalid := map[string]any{"unparsable": line}
 	switch name {
 	case "cef":
-		return cef(line, raw)
+		return cef(line, raw, loc)
 	case "syslog-bsd":
 		m := bsdLine.FindStringSubmatch(line)
 		if m == nil {
 			return invalid
 		}
 		var priority any
+		if len(m[1]) > 3 {
+			return invalid
+		}
 		if m[1] != "" {
 			priority = number(m[1], raw)
+		}
+		if strings.HasSuffix(m[3], ":") {
+			return object{"priority": priority, "date": m[2], "hostname": strings.TrimSuffix(m[3], ":"), "tag": nil, "content": m[4] + m[5]}
 		}
 		return map[string]any{"priority": priority, "date": m[2], "hostname": m[3], "tag": m[4], "content": strings.TrimSpace(strings.TrimPrefix(m[5], ":"))}
 	case "syslog":
@@ -34,11 +40,21 @@ func logEntry(name, line string, raw bool) map[string]any {
 		if m == nil {
 			return invalid
 		}
+		if m[3] != "-" {
+			if _, err := time.Parse(time.RFC3339Nano, m[3]); err != nil {
+				return invalid
+			}
+		}
+		sd, msg, ok := structuredLog(m[8])
+		if !ok {
+			return invalid
+		}
+		m = append(m, msg)
 		result := map[string]any{}
 		for i, key := range []string{"priority", "version", "timestamp", "hostname", "appname", "proc_id", "msg_id", "structured_data", "message"} {
 			s := m[i+1]
 			switch {
-			case s == "-":
+			case s == "-" || s == "" && (i < 2 || key == "message"):
 				result[key] = nil
 			case key == "priority" || key == "version" || key == "proc_id":
 				result[key] = number(s, raw)
@@ -46,13 +62,19 @@ func logEntry(name, line string, raw bool) map[string]any {
 				result[key] = s
 			}
 		}
+		result["structured_data"] = sd
 		if !raw {
+			if m[3] == "-" {
+				return result
+			}
 			result["timestamp_epoch"] = nil
 			result["timestamp_epoch_utc"] = nil
 			if ts, err := time.Parse(time.RFC3339Nano, m[3]); err == nil {
-				// jc emits both the original wall clock interpreted locally and the zoned instant.
-				result["timestamp_epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, time.Local).Unix()
-				result["timestamp_epoch_utc"] = ts.Unix()
+				// jc emits a separate UTC epoch only for zero-offset captures.
+				result["timestamp_epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, loc).Unix()
+				if _, offset := ts.Zone(); offset == 0 {
+					result["timestamp_epoch_utc"] = ts.Unix()
+				}
 			}
 		}
 		return result
@@ -80,7 +102,7 @@ func logEntry(name, line string, raw bool) map[string]any {
 					r[key] = nil
 				}
 			}
-			r["epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, time.Local).Unix()
+			r["epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, loc).Unix()
 			r["epoch_utc"] = nil
 		}
 		return r
@@ -97,7 +119,7 @@ func streamLog(ctx context.Context, name string, r io.Reader, o Options, emit fu
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		data := logEntry(name, line, o.Raw)
+		data := logEntry(name, line, o.Raw, o.Location)
 		if _, invalid := data["unparsable"]; invalid && o.Strict {
 			return fmt.Errorf("unrecognized %s record on line %d", name, lineNumber)
 		}

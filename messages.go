@@ -260,9 +260,23 @@ func mailRecord(block string, raw bool) (any, error) {
 
 var cefKey = regexp.MustCompile("(^| )([A-Za-z0-9_.-]+)=")
 
-func cef(line string, raw bool) map[string]any {
+var cefEscape = strings.NewReplacer("\\\\", "\\", "\\=", "=", "\\|", "|", "\\n", "\n", "\\r", "\r", "\\\"", "\"", "\\]", "]")
+
+func cef(line string, raw bool, loc *time.Location) map[string]any {
 	_, s, ok := strings.Cut(line, "CEF:")
-	parts := strings.SplitN(s, "|", 8)
+	parts := []string{}
+	start := 0
+	for i := 0; i < len(s) && len(parts) < 7; i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == '|' {
+			parts = append(parts, cefEscape.Replace(s[start:i]))
+			start = i + 1
+		}
+	}
+	parts = append(parts, s[start:])
 	if !ok || len(parts) != 8 {
 		return map[string]any{"unparsable": line}
 	}
@@ -277,9 +291,89 @@ func cef(line string, raw bool) map[string]any {
 		if i+1 < len(keys) {
 			end = keys[i+1][0]
 		}
-		row[ext[index[4]:index[5]]] = ext[index[1]:end]
+		key := ext[index[4]:index[5]]
+		v := strings.TrimSpace(ext[index[1]:end])
+		bad := -1
+		for j := 0; j < len(v); j++ {
+			if v[j] == '\\' {
+				j++
+				continue
+			}
+			if v[j] == '=' {
+				bad = j
+			}
+		}
+		if bad >= 0 {
+			if bad > 0 && !strings.Contains(v[:bad], "=") && bad+1 < len(v) {
+				key = strings.TrimLeft(v[:bad], "\"")
+				v = v[bad+1:]
+			} else if strings.HasPrefix(v, "\"") {
+				key = v[1:bad]
+				v = v[bad+1:]
+			} else if j := strings.LastIndexByte(v[:bad], '='); j >= 0 {
+				key = strings.ReplaceAll(v[j+1:bad], "&", "_")
+				v = v[bad+1:]
+			} else {
+				continue
+			}
+		}
+		if key != "" {
+			key = strings.NewReplacer(".", "_", "-", "_", "/", "_").Replace(key)
+			row[key] = cefEscape.Replace(v)
+		}
 	}
 	if !raw {
+
+		row["deviceEventClassIdNum"] = nil
+		switch strings.ToLower(parts[6]) {
+		case "low", "medium", "high", "very-high":
+			row["agentSeverityString"] = parts[6]
+			row["agentSeverityNum"] = nil
+		}
+		for k, v := range row {
+			s, ok := v.(string)
+			if !ok {
+				continue
+			}
+			switch k {
+			case "spt", "dpt", "in", "out", "eventId", "cnt", "cn1", "cn2", "cn3":
+				row[k] = number(s, false)
+			case "cfp1", "cfp2", "cfp3", "cfp4":
+				row[k] = rate(s, false)
+			case "start", "end", "rt", "deviceCustomDate1", "deviceCustomDate2":
+				row[k+"_epoch"] = nil
+				row[k+"_epoch_utc"] = nil
+				if n, e := strconv.ParseInt(s, 10, 64); e == nil {
+					if len(s) > 10 {
+						n /= 1000
+					}
+					row[k+"_epoch"] = n
+				} else if ts, e := time.ParseInLocation("Jan 02 2006 15:04:05", strings.TrimSuffix(s, " UTC"), loc); e == nil {
+					row[k+"_epoch"] = ts.Unix()
+					if strings.HasSuffix(s, " UTC") {
+						_, offset := ts.Zone()
+						row[k+"_epoch_utc"] = ts.Unix() + int64(offset)
+					}
+				}
+			}
+		}
+		for k, v := range row {
+			base, ok := strings.CutSuffix(k, "Label")
+			if !ok || row[base] == nil {
+				continue
+			}
+			name := strings.NewReplacer("-", "_", ".", "_", "/", "_").Replace(strings.Join(strings.Fields(asText(v)), "_"))
+			if name == "" || name == base {
+				continue
+			}
+			for _, suffix := range []string{"", "_epoch", "_epoch_utc"} {
+				if val, found := row[base+suffix]; found {
+					row[name+suffix] = val
+					delete(row, base+suffix)
+				}
+			}
+			delete(row, k)
+		}
 		if n, ok := number(parts[4], false).(int64); ok {
 			row["deviceEventClassIdNum"] = n
 		}
