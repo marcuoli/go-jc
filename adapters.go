@@ -29,8 +29,6 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 	switch name {
 	case "amixer":
 		return mixer(rows, raw)
-	case "lpstat":
-		return printers(rows, raw)
 
 	case "swapon":
 		raw = false
@@ -150,41 +148,6 @@ func adaptRows(name string, rows []any, raw bool, input []byte) any {
 			}
 		}
 		return result
-	case "getfacl":
-		result := []any{}
-		for _, item := range rows {
-			file, ok := item.(object)
-			if !ok {
-				return rows
-			}
-			attrs := object{"flags": nil}
-			fields, _ := file["attributes"].([]any)
-			for _, field := range fields {
-				if f, ok := field.(object); ok {
-					attrs[asText(f["name"])] = f["value"]
-				}
-			}
-			entries, _ := file["entries"].([]any)
-			for _, entry := range entries {
-				r, ok := entry.(object)
-				if !ok {
-					continue
-				}
-				for k, v := range attrs {
-					r[k] = v
-				}
-				r["name"] = nullable(asText(r["qualifier"]))
-				delete(r, "qualifier")
-				if r["effective"] == nil {
-					r["effective"] = nil
-				}
-				if r["default"] == nil {
-					r["default"] = false
-				}
-				result = append(result, r)
-			}
-		}
-		return result
 	}
 	return rows
 }
@@ -201,8 +164,6 @@ func adaptResult(name string, data any, opts Options, input []byte) any {
 	switch name {
 	case "zipinfo":
 		return archiveListing(row, raw, input)
-	case "ethtool":
-		return ethernet(row, raw)
 	case "id":
 		if raw {
 			for _, k := range []string{"gid", "uid", "groups"} {

@@ -11,7 +11,7 @@ import (
 
 var batteryLine = regexp.MustCompile("^Battery ([0-9]+): ([^,]+), ([0-9]+)%(?:, ([0-9:]+) (?:remaining|until charged))?")
 var playLine = regexp.MustCompile("^play #([0-9]+) \\(([^)]+)\\): (.*?) *TAGS: \\[(.*)\\]")
-var hostLine = regexp.MustCompile("^([^ ]+):([0-9]+) +([^ ]+) +\\((.+):([0-9]+)\\)")
+var hostLine = regexp.MustCompile("^([^ ]+):([0-9*]+) +([^ ]+) +\\((.+):([0-9]+)\\)")
 var aptLine = regexp.MustCompile("^(Inst|Conf|Remv|Purg) (\\S+)(?: \\[([^]]+)\\])?(?: \\(([^()]+?) \\[([^]]+)\\]\\))?")
 var fingerLine = regexp.MustCompile("^(\\S+) +(.+?) +([*]?(?:pts/|tty|con|s[0-9])\\S*) +(?:([0-9:d]+) +)?([A-Za-z]+ +(?:[0-9]+ +)?[0-9:]+) *(.*)$")
 
@@ -306,7 +306,7 @@ func deviceRows(name string) Parser {
 				}
 			case "systemextensionsctl":
 				if strings.HasPrefix(s, "--- ") {
-					category = strings.TrimPrefix(s, "--- ")
+					category, _, _ = strings.Cut(strings.TrimPrefix(s, "--- "), " (")
 					continue
 				}
 				if category == "" || strings.HasPrefix(s, "enabled") {

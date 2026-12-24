@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-var headerList = regexp.MustCompile("^(accept|accept-encoding|accept-language|connection|server|cache-control|accept-ranges|via|set-cookie|x-cache-hits|alt-svc|content-security-policy(-report-only)?|transfer-encoding|pragma|content-language|content-encoding|link|cookie|www-authenticate|if-none-match|forwarded|x-forwarded-for|te|vary|allow|upgrade|if-match)$")
+var headerList = regexp.MustCompile("^(accept|accept-encoding|accept-language|connection|server|cache-control|accept-ranges|via|set-cookie|x-cache-hits|alt-svc|content-security-policy(-report-only)?|transfer-encoding|pragma|content-language|content-encoding|link|cookie|www-authenticate|if-none-match|forwarded|x-forwarded-for|te|vary|allow|upgrade|if-match|permissions-policy(-report-only)?|expect-ct|reporting-endpoints)$")
 var responseLine = regexp.MustCompile("^HTTP/[0-9.]+ [0-9]{3}( |$)")
 
 func headerValues(k, s string) []string {
@@ -58,6 +58,12 @@ func httpHeaders(ctx context.Context, b []byte, o Options) (any, error) {
 		key = ""
 		value.Reset()
 		if strings.HasPrefix(k, "_") || strings.HasSuffix(k, "_epoch_utc") || strings.HasSuffix(k, "_seconds") {
+			return
+		}
+		if k == "x-cache-hits" && !o.Raw {
+			for _, v := range headerValues(k, v) {
+				row[k] = append(entries(row[k]), number(v, false))
+			}
 			return
 		}
 		if headerList.MatchString(k) {
@@ -124,7 +130,7 @@ func httpHeaders(ctx context.Context, b []byte, o Options) (any, error) {
 				row["_response_status"] = number(f[1], false)
 				row["_response_reason"] = nil
 				if len(f) == 3 {
-					row["_response_reason"] = f[2]
+					row["_response_reason"] = nullable(f[2])
 				}
 				continue
 			}

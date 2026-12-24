@@ -61,11 +61,17 @@ func declarations(ctx context.Context, b []byte, o Options) (any, error) {
 			break
 		}
 		flags := ""
+		if strings.HasPrefix(s, "export ") {
+			flags = "-x"
+			s = s[7:]
+		}
 		if strings.HasPrefix(s, "declare ") || strings.HasPrefix(s, "typeset ") {
 			_, s, _ = strings.Cut(s, " ")
 			flags = "-"
-			if strings.HasPrefix(s, "-") {
-				flags, s, _ = strings.Cut(s, " ")
+			for strings.HasPrefix(s, "-") {
+				var flag string
+				flag, s, _ = strings.Cut(s, " ")
+				flags += flag
 			}
 		}
 		name, value, ok := strings.Cut(s, "=")
@@ -91,6 +97,12 @@ func declarations(ctx context.Context, b []byte, o Options) (any, error) {
 			return t
 		}
 		if !ok {
+			if strings.Contains(flags, "a") {
+				row["type"] = "array"
+			}
+			if strings.Contains(flags, "A") {
+				row["type"] = "associative"
+			}
 			s = rest
 		} else if strings.HasPrefix(value, "(") {
 			assoc := strings.Contains(flags, "A")
@@ -106,12 +118,25 @@ func declarations(ctx context.Context, b []byte, o Options) (any, error) {
 				if !found {
 					break
 				}
+				k = strings.Trim(k, "'\"")
+				if flags == "" && raidNumber(k, false) == nil {
+					assoc = true
+					row["type"] = "associative"
+				}
 				v, tail := shellLiteral(word)
 				if assoc {
 					dict[k] = convert(v)
 				} else {
 					arr = append(arr, convert(v))
 				}
+				s = strings.TrimLeft(tail, " \t")
+			}
+			for !assoc && s != "" && !strings.HasPrefix(s, ")") {
+				v, tail := shellLiteral(s)
+				if tail == s {
+					break
+				}
+				arr = append(arr, convert(v))
 				s = strings.TrimLeft(tail, " \t")
 			}
 			row["value"] = arr

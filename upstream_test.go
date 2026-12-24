@@ -114,10 +114,31 @@ func TestUpstreamPairs(t *testing.T) {
 			t.Run(name+"/"+path, func(t *testing.T) {
 				checked++
 				var opts []jc.Option
+				// amixer uses the unsuffixed JSON for raw mode.
+				if name == "amixer" {
+					t.Run("processed", func(t *testing.T) {
+						want, e := fs.ReadFile(z, base+strings.TrimSuffix(path, ".out")+"-processed.json")
+						if e != nil {
+							t.Fatal(e)
+						}
+						r, e := jc.Parse(name, input)
+						if e != nil {
+							t.Fatal(e)
+						}
+						got, e := json.Marshal(r.Data)
+						if e != nil {
+							t.Fatal(e)
+						}
+						if !reflect.DeepEqual(decode(t, got), decode(t, want)) {
+							t.Error(difference(decode(t, got), decode(t, want)))
+						}
+					})
+					opts = append(opts, jc.WithRaw(true))
+				}
 				// These captures use Pacific wall time. Apply the historical
 				// DST offset without changing the host timezone.
 				switch name {
-				case "rpm-qi", "upower", "ipconfig", "mdadm", "vmstat", "ls", "git-log", "dig", "last", "stat", "rsync", "dir", "who", "date", "syslog", "cef", "certbot", "tune2fs", "mbox", "timedatectl":
+				case "lpstat", "pacman", "conntrack", "rpm-qi", "upower", "ipconfig", "mdadm", "vmstat", "ls", "git-log", "dig", "last", "stat", "rsync", "dir", "who", "date", "syslog", "cef", "certbot", "tune2fs", "mbox", "timedatectl":
 					loc, e := time.LoadLocation("America/Los_Angeles")
 					if e != nil {
 						t.Fatal(e)

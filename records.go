@@ -220,7 +220,7 @@ func records(name string) Parser {
 					}
 				}
 			case "dpkg-l":
-				if strings.HasPrefix(line, "Desired=") || strings.HasPrefix(line, "|") || strings.HasPrefix(line, "+++") {
+				if strings.HasPrefix(line, "├") || strings.HasPrefix(line, "─") || strings.HasPrefix(line, "│") || strings.HasPrefix(line, "┼") || strings.HasPrefix(line, "Desired=") || strings.HasPrefix(line, "|") || strings.HasPrefix(line, "+++") {
 					continue
 				}
 				if len(f) < 5 || len(f[0]) < 2 {

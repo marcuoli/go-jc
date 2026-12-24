@@ -10,8 +10,9 @@ import (
 )
 
 type descriptor struct {
-	text string
-	raw  bool
+	text   string
+	raw    bool
+	strict bool
 }
 
 func (d *descriptor) skip() {
@@ -96,7 +97,8 @@ func (d *descriptor) groups(parent string, depth int) (map[string]any, error) {
 				hops = append(hops, obj)
 			}
 			if key == "address_list" {
-				if a, ok := obj["address"].([]any); ok {
+				if a, ok := obj["_ordered_addresses"].([]any); ok {
+					delete(obj, "_ordered_addresses")
 					hops = append(hops, a...)
 				}
 			}
@@ -107,7 +109,7 @@ func (d *descriptor) groups(parent string, depth int) (map[string]any, error) {
 				node[field] = tnsNumber(field, s)
 			}
 		}
-		if !d.take(')') {
+		if !d.take(')') && (d.strict || d.text != "" || obj(v) == nil) {
 			return nil, fmt.Errorf("unclosed descriptor %s", key)
 		}
 		old, exists := node[key]
@@ -124,13 +126,16 @@ func (d *descriptor) groups(parent string, depth int) (map[string]any, error) {
 			node[key] = v
 		}
 	}
+	if parent == "address_list" {
+		node["_ordered_addresses"] = hops
+	}
 	if _, ok := node["source_route"]; ok && len(hops) > 0 {
 		node["hops"] = hops
 	}
 	return node, nil
 }
 func parseTNS(ctx context.Context, b []byte, o Options) (any, error) {
-	d := descriptor{text: string(b), raw: o.Raw}
+	d := descriptor{text: string(b), raw: o.Raw, strict: o.Strict}
 	rows := []any{}
 	for {
 		d.skip()
@@ -159,6 +164,10 @@ func parseTNS(ctx context.Context, b []byte, o Options) (any, error) {
 			return nil, err
 		}
 		if len(row) == 0 {
+			if !o.Strict && d.text != "" {
+				d.value("\r\n")
+				continue
+			}
 			return nil, errors.New("missing descriptor")
 		}
 		row["name"] = aliases[0]

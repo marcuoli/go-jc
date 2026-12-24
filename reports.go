@@ -48,22 +48,78 @@ func apache(ctx context.Context, b []byte, o Options) (any, error) {
 	hosts := []any{}
 	defines := []string{}
 	result := map[string]any{"mutexes": []any{}}
+	address, defaultName := "", ""
+	var current object
 	for _, line := range strings.Split(string(b), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		s := strings.TrimSpace(line)
+		if lhs, ok := strings.CutSuffix(s, "is a NameVirtualHost"); ok {
+			address, _, _ = strings.Cut(strings.TrimSpace(lhs), "]:")
+			if !strings.HasPrefix(address, "[") {
+				address, _, _ = strings.Cut(address, ":")
+			} else {
+				address += "]"
+			}
+			defaultName = ""
+			continue
+		}
+		if f := strings.Fields(s); len(f) >= 3 {
+			if f[0] == "default" && f[1] == "server" {
+				defaultName = f[2]
+				continue
+			}
+			if f[0] == "port" && f[2] == "namevhost" {
+				s = address + ":" + f[1] + " " + strings.Join(f[3:], " ")
+			}
+		}
+		if current != nil && (strings.HasPrefix(s, "alias ") || strings.HasPrefix(s, "wild alias ")) {
+			k := "aliases"
+			if strings.HasPrefix(s, "wild ") {
+				k = "wild_aliases"
+			}
+			_, v, _ := strings.Cut(s, "alias ")
+			current[k] = append(current[k].([]string), v)
+			continue
+		}
 		if m := hostLine.FindStringSubmatch(s); m != nil {
 			h := map[string]any{"address": m[1], "port": m[2], "name": m[3], "default": false, "aliases": []string{}, "wild_aliases": []string{}, "path": m[4], "line": number(m[5], o.Raw)}
-			if !o.Raw {
+			if !o.Raw && m[2] != "*" {
 				h["port_num"] = number(m[2], false)
 			}
+			h["address"] = strings.Trim(m[1], "[]")
+			h["default"] = m[3] == defaultName
+			current = h
 			hosts = append(hosts, h)
 			continue
 		}
 		k, v, _ := strings.Cut(s, ": ")
 		v = strings.Trim(v, "\"")
 		switch k {
+		case "User", "Group":
+			user := object{"not_used": strings.Contains(v, "not_used")}
+			for _, field := range strings.Fields(v) {
+				if k, val, ok := strings.Cut(field, "="); ok {
+					user[k] = number(strings.Trim(val, "\""), o.Raw)
+				}
+			}
+			result[strings.ToLower(k)] = user
+		case "Main ErrorLog", "PidFile", "ChrootDir", "ScoreBoardFile", "ScoreboardFile":
+			result[map[string]string{"Main ErrorLog": "main_error_log", "PidFile": "pid_file", "ChrootDir": "chroot_dir", "ScoreBoardFile": "scoreboard_file", "ScoreboardFile": "scoreboard_file"}[k]] = v
+		default:
+			if strings.HasPrefix(k, "Mutex ") {
+				mutex := object{"name": k[6:], "using_defaults": v == "using_defaults", "none": v == "none", "directory": nil, "mechanism": nil, "omit_pid": strings.Contains(v, "[OmitPid]")}
+				if _, tail, ok := strings.Cut(v, "dir=\""); ok {
+					dir, _, _ := strings.Cut(tail, "\"")
+					mutex["directory"] = dir
+				}
+				if _, tail, ok := strings.Cut(v, "mechanism="); ok {
+					mech, _, _ := strings.Cut(tail, " ")
+					mutex["mechanism"] = mech
+				}
+				result["mutexes"] = append(entries(result["mutexes"]), mutex)
+			}
 		case "ServerRoot":
 			result["server_root"] = v
 		case "Main DocumentRoot":
@@ -78,7 +134,7 @@ func apache(ctx context.Context, b []byte, o Options) (any, error) {
 }
 
 var promLine = regexp.MustCompile("^([^ {]+)(?:\\{(.*)\\})? +([^ ]+)(?: +([^ ]+))?$")
-var labelPair = regexp.MustCompile("([a-zA-Z_][a-zA-Z0-9_]*)=(\"(?:[^\"\\\\]|\\\\.)*\")")
+var labelPair = regexp.MustCompile("([a-zA-Z_][a-zA-Z0-9_.]*)\"?=(\"(?:[^\"\\\\]|\\\\.)*\")")
 
 func metrics(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
@@ -101,11 +157,25 @@ func metrics(ctx context.Context, b []byte, o Options) (any, error) {
 			}
 			continue
 		}
-		m := promLine.FindStringSubmatch(s)
+		sample, extra, _ := strings.Cut(s, " # {")
+		if strings.HasPrefix(sample, "{\"") {
+			if name, rest, ok := strings.Cut(sample[2:], "\","); ok {
+				sample = name + "{" + rest
+			}
+		}
+		m := promLine.FindStringSubmatch(sample)
 		if m == nil {
 			return nil, errors.New("unexpected metric format")
 		}
 		attrs := info[m[1]]
+		if attrs == nil {
+			for _, suffix := range []string{"_sum", "_count", "_bucket", "_created", "_total", "_info"} {
+				if base, ok := strings.CutSuffix(m[1], suffix); ok {
+					attrs = info[base]
+					break
+				}
+			}
+		}
 		labels := map[string]string{}
 		for _, pair := range labelPair.FindAllStringSubmatch(m[2], -1) {
 			v, err := strconv.Unquote(pair[2])
@@ -116,6 +186,15 @@ func metrics(ctx context.Context, b []byte, o Options) (any, error) {
 		}
 		row := map[string]any{"name": m[1], "labels": labels, "value": m[3], "timestamp": nullable(m[4]), "help": attrs["help"], "unit": attrs["unit"], "type": attrs["type"], "exemplar": nil}
 		if !o.Raw {
+			if extra != "" {
+				if ex := promLine.FindStringSubmatch("ex{" + extra); ex != nil {
+					labels := map[string]string{}
+					for _, p := range labelPair.FindAllStringSubmatch(ex[2], -1) {
+						labels[p[1]], _ = strconv.Unquote(p[2])
+					}
+					row["exemplar"] = object{"labels": labels, "value": ex[3], "timestamp": nullable(ex[4]), "value_float": rate(ex[3], false), "timestamp_float": rate(ex[4], false)}
+				}
+			}
 			row["value_float"] = rate(m[3], false)
 			row["timestamp_float"] = rate(m[4], false)
 		}

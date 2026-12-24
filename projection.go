@@ -13,20 +13,87 @@ import (
 func obj(v any) object    { r, _ := v.(object); return r }
 func entries(v any) []any { r, _ := v.([]any); return r }
 
-func ethernet(data object, raw bool) any {
-	row := object{"name": obj(data["interface"])["name"]}
-	for k, v := range obj(data["settings"]) {
-		key := fieldKey(k)
+var moduleKey = regexp.MustCompile("[^a-z0-9]+")
+
+func ethernet(ctx context.Context, b []byte, o Options) (any, error) {
+	row := object{}
+	raw := o.Raw
+	last := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s := strings.TrimSpace(line)
+		if s == "" {
+			continue
+		}
+		if strings.HasPrefix(s, "Settings for ") {
+			row["name"] = strings.TrimSuffix(s[13:], ":")
+			continue
+		}
+		k, v, ok := strings.Cut(s, ":")
+		if !ok {
+			if last == "current_message_level" {
+				row[last] = append(entries(row[last]), s)
+			} else if strings.HasSuffix(last, "link_modes") {
+				old, _ := row[last].([]string)
+				row[last] = append(old, strings.Fields(s)...)
+			}
+			continue
+		}
+		key := strings.Trim(moduleKey.ReplaceAllString(strings.ToLower(k), "_"), "_")
+		last = key
+		v = strings.TrimSpace(v)
+		if row["name"] == nil {
+			if key == "transceiver_type" || key == "option" {
+				row[key] = append(entries(row[key]), v)
+				continue
+			}
+			if !raw {
+				units := strings.Split(v, " / ")
+				converted := false
+				for _, part := range units {
+					f := strings.Fields(part)
+					if len(f) == 3 && f[1] == "degrees" {
+						f = []string{f[0], map[string]string{"C": "Celsius", "F": "Fahrenheit"}[f[2]]}
+					}
+					if len(f) != 2 || rate(f[0], false) == nil {
+						continue
+					}
+					switch f[1] {
+					case "mA", "mW", "dBm", "degrees", "C", "F", "V", "Celsius", "Fahrenheit":
+						unit := strings.ToLower(f[1])
+						if unit == "fahrenheit" {
+							unit = "farenheit"
+						}
+						row[key+"_"+unit] = rate(f[0], false)
+						converted = true
+					}
+				}
+				if converted {
+					continue
+				}
+			}
+		}
 		row[key] = v
 		if raw {
 			continue
 		}
 		switch key {
+		case "current_message_level":
+			row[key] = []any{v}
+		case "supported_ports", "supported_link_modes", "advertised_link_modes", "link_partner_advertised_link_modes", "supported_fec_modes", "advertised_fec_modes":
+			row[key] = strings.Fields(strings.Trim(v, "[] "))
+			if v == "Not reported" {
+				row[key] = []string{}
+			}
+		case "supports_auto_negotiation", "advertised_auto_negotiation", "advertised_pause_frame_use":
+			row[key] = v == "Yes"
 		case "link_detected", "auto_negotiation":
 			row[key] = v == "yes"
 		case "speed":
 			for unit, mul := range map[string]int64{"Mb/s": 1000000, "Gb/s": 1000000000, "Kb/s": 1000} {
-				if s, ok := strings.CutSuffix(asText(v), unit); ok {
+				if s, ok := strings.CutSuffix(v, unit); ok {
 					if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 						row["speed_bps"] = n * mul
 					}
@@ -34,32 +101,151 @@ func ethernet(data object, raw bool) any {
 			}
 		}
 	}
-	return row
+	return row, nil
 }
 
-func printers(rows []any, raw bool) any {
-	devices := []any{}
-	for _, item := range rows {
-		r := obj(item)
-		printer := fieldsWithDefaults("device accepting accepting_requests_since printing_job enabled_since disabled_since", "members reasons")
-		printer["printer"] = r["printer"]
-		printer["status"] = r["state"]
-		when := "disabled_since"
-		if r["enabled"] == true || r["enabled"] == "enabled" {
-			when = "enabled_since"
-		}
-		printer[when] = r["since"]
-		if !raw {
-			for _, key := range []string{"accepting_requests_since", "enabled_since", "disabled_since"} {
-				printer[key+"_epoch"] = nil
-				if ts, err := time.ParseInLocation(time.ANSIC, asText(printer[key]), time.Local); err == nil {
-					printer[key+"_epoch"] = ts.Unix()
+func printers(ctx context.Context, b []byte, o Options) (any, error) {
+	r := object{"printers": []any{}, "jobs": []any{}}
+	byName := map[string]object{}
+	var current object
+	list := "reasons"
+	selectPrinter := func(name string) {
+		current = byName[name]
+		if current == nil {
+			current = fieldsWithDefaults("device accepting accepting_requests_since printing_job enabled_since disabled_since status", "members reasons")
+			current["printer"] = name
+			if !o.Raw {
+				for _, key := range strings.Fields("enabled_since_epoch disabled_since_epoch accepting_requests_since_epoch") {
+					current[key] = nil
 				}
 			}
+			byName[name] = current
+			r["printers"] = append(entries(r["printers"]), current)
 		}
-		devices = append(devices, printer)
 	}
-	return object{"printers": devices, "jobs": []any{}}
+	stamp := func(item object, key, v string) {
+		item[key] = strings.TrimSuffix(v, " -")
+		if o.Raw {
+			return
+		}
+		item[key+"_epoch"] = nil
+		for _, layout := range []string{time.ANSIC, "Mon 02 Jan 2006 03:04:05 PM MST"} {
+			if ts, err := time.ParseInLocation(layout, asText(item[key]), o.Location); err == nil {
+				item[key+"_epoch"] = ts.Unix()
+				break
+			}
+		}
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s := strings.TrimSpace(line)
+		f := strings.Fields(s)
+		if len(f) == 0 {
+			continue
+		}
+		if strings.HasPrefix(line, "\t") && current != nil {
+			values := entries(current[list])
+			if len(values) == 0 || values[len(values)-1] != s {
+				current[list] = append(values, s)
+			}
+			continue
+		}
+		list = "reasons"
+		switch {
+		case strings.HasPrefix(s, "scheduler is "):
+			r["scheduler_running"] = s == "scheduler is running"
+		case strings.HasPrefix(s, "system default destination: "):
+			r["default_destination"] = strings.TrimPrefix(s, "system default destination: ")
+		case strings.HasPrefix(s, "members of class "):
+			selectPrinter(strings.TrimSuffix(s[17:], ":"))
+			list = "members"
+		case strings.HasPrefix(s, "device for "):
+			name, v, _ := strings.Cut(s[11:], ": ")
+			selectPrinter(name)
+			current["device"] = v
+		case strings.Contains(s, "accepting requests since "):
+			selectPrinter(f[0])
+			current["accepting"] = !strings.Contains(s, " not accepting ")
+			_, v, _ := strings.Cut(s, "accepting requests since ")
+			stamp(current, "accepting_requests_since", v)
+		case f[0] == "printer" && len(f) >= 4:
+			selectPrinter(f[1])
+			_, v, _ := strings.Cut(s, " since ")
+			key := "enabled_since"
+			current["status"] = "idle"
+			if f[2] == "disabled" {
+				key = "disabled_since"
+				current["status"] = "disabled"
+			}
+			if f[2] == "now" && len(f) > 4 {
+				current["printing_job"] = strings.TrimSuffix(f[4], ".")
+				current["status"] = "printing"
+			}
+			stamp(current, key, v)
+		case len(f) > 3 && strings.Contains(f[0], "-"):
+			job := object{"job": f[0], "printer": f[0][:strings.LastIndex(f[0], "-")], "user": f[1], "size": number(f[2], o.Raw)}
+			stamp(job, "submitted", strings.Join(f[3:], " "))
+			r["jobs"] = append(entries(r["jobs"]), job)
+		}
+	}
+	return r, nil
+}
+
+var aclPerm = regexp.MustCompile("^[r-][w-][x-]$")
+var aclEscape = regexp.MustCompile("\\\\(?:[0-7]{3}|\\\\)")
+
+func aclEntries(ctx context.Context, b []byte, o Options) (any, error) {
+	rows := []any{}
+	var attrs object
+	unescape := func(s string) string {
+		return aclEscape.ReplaceAllStringFunc(s, func(esc string) string {
+			if len(esc) == 2 {
+				return "\\"
+			}
+
+			n, _ := strconv.ParseUint(esc[1:], 8, 8)
+			return string([]byte{byte(n)})
+		})
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if strings.HasPrefix(line, "# ") {
+			k, v, _ := strings.Cut(line[2:], ": ")
+			if k == "file" {
+				attrs = object{"flags": nil}
+			}
+			if attrs != nil {
+				if k == "file" {
+					attrs[k] = strings.NewReplacer("\\\\", "\\", "\\012", "\n", "\\015", "\r").Replace(v)
+				} else {
+					attrs[k] = unescape(v)
+				}
+			}
+			continue
+		}
+		if attrs == nil {
+			continue
+		}
+		line, def := strings.CutPrefix(line, "default:")
+		spec, eff := line, ""
+		if i := strings.Index(line, "#effective:"); i > 0 && (line[i-1] == '\t' || line[i-1] == ' ') {
+			spec, eff = line[:i], line[i+11:]
+		}
+		f := strings.Split(strings.TrimSpace(spec), ":")
+		if len(f) != 3 || !aclPerm.MatchString(f[2]) {
+			continue
+		}
+		row := object{"default": def, "type": f[0], "name": nullable(unescape(f[1])), "permissions": f[2], "effective": nullable(strings.TrimSpace(eff))}
+		for k, v := range attrs {
+			row[k] = v
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 func mixer(rows []any, raw bool) any {
@@ -75,19 +261,27 @@ func mixer(rows []any, raw bool) any {
 			switch k {
 			case "capabilities":
 				out[k] = f
-			case "playback_channels", "capture_channels":
+			case "playback_channels":
 				out[k] = strings.Split(v, " - ")
+			case "capture_channels":
+				if !raw {
+					out["playback_channels"] = []string{}
+				}
+				continue
 			case "limits":
 				if len(f) == 4 {
-					kind := strings.ToLower(f[0])
+					kind := "playback"
 					out[k] = object{kind + "_min": number(f[1], raw), kind + "_max": number(f[3], raw)}
 				}
 			default:
+				if len(f) == 0 {
+					continue
+				}
 				if len(f) < 2 {
 					out[k] = v
 					continue
 				}
-				channel := object{strings.ToLower(f[0]) + "_value": number(f[1], raw)}
+				channel := object{"playback_value": number(f[1], raw)}
 				for _, word := range f[2:] {
 					word = strings.ToLower(strings.Trim(word, "[]"))
 					switch {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/csv"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -14,20 +13,34 @@ import (
 	"time"
 )
 
+var flowTimes = regexp.MustCompile("\\[(start|stop)=([^\\]]+)\\]")
 var flowSummary = regexp.MustCompile("conntrack v[^\\n]+ flow entries have been shown[.]\\r?\\n?")
 
 func conntrack(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
-	for i, s := range strings.Split(flowSummary.ReplaceAllString(string(b), ""), "\n") {
+	for _, s := range strings.Split(flowSummary.ReplaceAllString(string(b), ""), "\n") {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		f := strings.Fields(s)
+		times := flowTimes.FindAllStringSubmatch(s, -1)
+		f := strings.Fields(flowTimes.ReplaceAllString(s, ""))
 		if len(f) == 0 {
 			continue
 		}
 		row := map[string]any{"event": nil, "event_timestamp": nil, "family": nil, "family_number": nil, "state": nil}
-		for len(f) > 0 && strings.HasPrefix(f[0], "[") {
+		for _, m := range times {
+			row[m[1]] = m[2]
+			if !o.Raw {
+				if ts, e := time.ParseInLocation(time.ANSIC, m[2], o.Location); e == nil {
+					row[m[1]+"_epoch"] = ts.Unix()
+				}
+			}
+		}
+		for len(f) > 0 && (f[0] == "]" || strings.HasPrefix(f[0], "[")) {
+			if f[0] == "]" {
+				f = f[1:]
+				continue
+			}
 			token := strings.Trim(f[0], "[]")
 			if strings.Contains(token, ".") {
 				row["event_timestamp"] = decimal(token, o.Raw)
@@ -42,14 +55,18 @@ func conntrack(ctx context.Context, b []byte, o Options) (any, error) {
 			f = f[2:]
 		}
 		if len(f) < 3 {
-			return nil, fmt.Errorf("invalid flow at line %d", i+1)
+			continue
 		}
 		row["protocol"] = f[0]
 		row["protocol_number"] = number(f[1], o.Raw)
-		row["timeout"] = number(f[2], o.Raw)
+		row["timeout"] = nil
+		if raidNumber(f[2], false) != nil {
+			row["timeout"] = number(f[2], o.Raw)
+			f = f[1:]
+		}
 		prefix := "orig_"
 		status := []string{}
-		for _, token := range f[3:] {
+		for _, token := range f[2:] {
 			if strings.HasPrefix(token, "[") {
 				status = append(status, strings.Trim(token, "[]"))
 				continue
@@ -63,6 +80,18 @@ func conntrack(ctx context.Context, b []byte, o Options) (any, error) {
 				prefix = "reply_"
 			}
 			switch key {
+			case "zone-orig":
+				key = "orig_zone"
+			case "zone-reply":
+				key = "reply_zone"
+			case "delta-time":
+				key = "delta_time"
+			case "srckey", "dstkey":
+				if n, e := strconv.ParseUint(v, 0, 64); e == nil && !o.Raw {
+					row[prefix+key] = n
+					continue
+				}
+				key = prefix + key
 			case "src", "dst", "sport", "dport", "packets", "bytes", "type", "code", "id":
 				key = prefix + key
 			}

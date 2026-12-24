@@ -73,8 +73,8 @@ func adminFields(name string) Parser {
 				if strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]") {
 					row = map[string]any{"type": strings.Trim(text, "[]")}
 					items = append(items, row)
-				} else if k, v, ok := strings.Cut(text, " = "); ok {
-					row[k] = v
+				} else if k, v, ok := strings.Cut(text, " ="); ok {
+					row[k] = strings.TrimSpace(v)
 				}
 				continue
 			}
@@ -100,12 +100,19 @@ func adminFields(name string) Parser {
 					row[key] = v
 				}
 			case "needrestart":
-				multiple := key == "needrestart_svc" || key == "needrestart_cont" || key == "needrestart_sess"
+				if key == "needrestart_ucsta" || key == "needrestart_ucurr" || key == "needrestart_uccur" || key == "needrestart_ucexp" {
+					continue
+				}
+				multiple := key == "needrestart_pid" || key == "needrestart_svc" || key == "needrestart_cont" || key == "needrestart_sess"
 				if !o.Raw {
-					rename := map[string]string{"needrestart_ver": "version", "needrestart_kcur": "running_kernel_version", "needrestart_ksta": "kernel_status", "needrestart_svc": "service", "needrestart_kexp": "expected_kernel_version", "needrestart_cont": "container", "needrestart_sess": "session"}
+					rename := map[string]string{"needrestart_pid": "pid", "needrestart_ver": "version", "needrestart_kcur": "running_kernel_version", "needrestart_ksta": "kernel_status", "needrestart_svc": "service", "needrestart_kexp": "expected_kernel_version", "needrestart_cont": "container", "needrestart_sess": "session"}
 					if rename[key] != "" {
 						key = rename[key]
 					}
+				}
+				if key == "container" {
+					row[key] = v
+					key = "container_list"
 				}
 				if multiple {
 					list, _ := row[key].([]string)

@@ -273,11 +273,11 @@ func windowsInterfaces(ctx context.Context, b []byte, o Options) (any, error) {
 		key := fieldKey(strings.TrimRight(k, " ."))
 		v = strings.TrimSpace(v)
 		switch key {
-		case "ipv4_address", "autoconfiguration_ipv4_address":
+		case "ip_address", "ipv4_address", "autoconfiguration_ipv4_address":
 			addr, status, _ := strings.Cut(v, "(")
 			current = object{"address": strings.TrimSpace(addr), "subnet_mask": nil, "autoconfigured": nil, "status": nullable(strings.TrimSuffix(status, ")"))}
 			if !o.Raw {
-				current["autoconfigured"] = key != "ipv4_address"
+				current["autoconfigured"] = key == "autoconfiguration_ipv4_address"
 			}
 			list, _ := row["ipv4_addresses"].([]any)
 			row["ipv4_addresses"] = append(list, current)
