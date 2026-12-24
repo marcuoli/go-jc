@@ -303,7 +303,7 @@ func (r *Registry) ParseReader(ctx context.Context, name string, reader io.Reade
 					}
 				}
 				row, _ := item.(map[string]any)
-				if _, ok := row["unparsable"]; ok {
+				if malformedLog(row) {
 					res.Diagnostics = append(res.Diagnostics, Diagnostic{Code: "unparsable", Message: "unrecognized log record", Line: line})
 				}
 			}

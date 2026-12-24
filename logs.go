@@ -111,6 +111,14 @@ func logEntry(name, line string, raw bool, loc *time.Location) map[string]any {
 		return r
 	}
 }
+
+// CEF may contain a real extension named "unparsable". Only the
+// single-field fallback record indicates a failed parse.
+func malformedLog(row map[string]any) bool {
+	_, found := row["unparsable"]
+	return found && len(row) == 1
+}
+
 func streamLog(ctx context.Context, name string, r io.Reader, o Options, emit func(Record) error) error {
 	scanner := bufio.NewScanner(contextReader{ctx, r})
 	scanner.Buffer(nil, 16<<20)
@@ -123,7 +131,7 @@ func streamLog(ctx context.Context, name string, r io.Reader, o Options, emit fu
 			continue
 		}
 		data := logEntry(name, line, o.Raw, o.Location)
-		if _, invalid := data["unparsable"]; invalid && o.Strict {
+		if o.Strict && malformedLog(data) {
 			return fmt.Errorf("unrecognized %s record on line %d", name, lineNumber)
 		}
 		if err := emit(Record{Data: data}); err != nil {
