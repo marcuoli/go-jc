@@ -21,7 +21,7 @@ var native = map[string]Parser{
 	"lsblk": parseBlocks,
 	"ss":    parseSS,
 	"ls":    capture("ls"), "stat": capture("stat"), "ping": capture("ping"), "rsync": capture("rsync"), "top": capture("top"),
-	"date": clockData("date"), "timedatectl": clockData("timedatectl"), "uptime": clockData("uptime"), "ver": versionText, "sfdisk": disks,
+	"uname": clockData("uname"), "date": clockData("date"), "timedatectl": clockData("timedatectl"), "uptime": clockData("uptime"), "ver": versionText, "sfdisk": disks,
 	"cksum": simpleOutput("cksum"), "gpg": simpleOutput("gpg"), "last": parseLast, "who": parseWho, "udevadm": simpleOutput("udevadm"),
 	"lspci": simpleOutput("lspci"), "hciconfig": simpleOutput("hciconfig"), "bluetoothctl": simpleOutput("bluetoothctl"),
 	"x509-cert": documents("x509-cert"), "x509-csr": documents("x509-csr"), "x509-crl": documents("x509-crl"),
@@ -225,7 +225,7 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 	case "rsync-s":
 		return streamRsync(ctx, r, options(opts), emit)
 	case "ping-s", "nfsiostat-s", "stat-s":
-		return monitor(ctx, name, r, options(opts).Raw, emit)
+		return monitor(ctx, name, r, options(opts), emit)
 	case "vmstat-s", "iostat-s", "mpstat-s", "pidstat-s":
 		return performance(ctx, name, r, options(opts), emit)
 	case "ls-s":

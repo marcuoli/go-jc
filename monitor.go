@@ -20,6 +20,7 @@ var pingStats = regexp.MustCompile(`^(\d+) packets transmitted, (\d+) (?:packets
 var ping6Start = regexp.MustCompile(`^PING6\((\d+)=.*?\) (\S+) --> (\S+)`)
 var pingError = regexp.MustCompile(`^From (?:\S+ )?\(?([^ )]+)\)? icmp_seq=(\d+) (.+)`)
 var pingDetail = regexp.MustCompile(`^(\d+) bytes from (?:\S+ )?\(?([^ )]+)\)?: (.+)`)
+var statBSD = regexp.MustCompile(`^(\d+) +(\d+) +(\S+) +(\d+) +(\S+) +(\S+) +(\d+) +(\d+) +"([^"]+)" +"([^"]+)" +"([^"]+)" +"([^"]+)" +(\d+) +(\d+) +(\S+) +(.+)$`)
 var fileSize = regexp.MustCompile("^Size: +([0-9]+) +Blocks: +([0-9]+) +IO Block: +([0-9]+) +(.+)$")
 var statAccess = regexp.MustCompile("^Access: +\\(([^/]+)/([^)]+)\\) +Uid: +\\( *([0-9]+)/ *([^)]+)\\) +Gid: +\\( *([0-9]+)/ *([^)]+)\\)")
 
@@ -39,7 +40,9 @@ func rate(s string, raw bool) any {
 	return json.Number(value)
 }
 
-func monitor(ctx context.Context, name string, r io.Reader, raw bool, emit func(Record) error) error {
+func monitor(ctx context.Context, name string, r io.Reader, o Options, emit func(Record) error) error {
+	raw := o.Raw
+	var filename strings.Builder
 	scanner := bufio.NewScanner(contextReader{ctx, r})
 	scanner.Buffer(nil, 4<<20)
 	var current map[string]any
@@ -193,16 +196,34 @@ func monitor(ctx context.Context, name string, r io.Reader, raw bool, emit func(
 				return err
 			}
 		case "stat-s":
+			if current != nil && current["size"] == nil && !strings.HasPrefix(line, "Size:") {
+				if filename.Len()+len(line) > 4<<20 {
+					return invalid
+				}
+				filename.WriteByte('\n')
+				filename.WriteString(scanner.Text())
+				continue
+			}
 			if strings.HasPrefix(line, "File:") {
 				if err := flush(); err != nil {
 					return err
 				}
-				current = map[string]any{"file": strings.TrimSpace(line[5:])}
-			} else if m := fileSize.FindStringSubmatch(line); m != nil && current != nil {
+				filename.Reset()
+				filename.WriteString(strings.TrimSpace(line[5:]))
+				current = object{}
+			} else if m := fileSize.FindStringSubmatch(strings.ReplaceAll(line, "\t", " ")); m != nil && current != nil {
 				current["size"] = number(m[1], raw)
 				current["blocks"] = number(m[2], raw)
 				current["io_blocks"] = number(m[3], raw)
 				current["type"] = m[4]
+				name := filename.String()
+				if m[4] == "symbolic link" {
+					if a, z, ok := strings.Cut(name, " -> "); ok {
+						name = a
+						current["link_to"] = strings.Trim(z, "‘’")
+					}
+				}
+				current["file"] = strings.Trim(name, "‘’")
 			} else if current != nil && f[0] == "Device:" && len(f) >= 6 {
 				current["device"] = f[1]
 				current["inode"] = number(f[3], raw)
@@ -231,8 +252,34 @@ func monitor(ctx context.Context, name string, r io.Reader, raw bool, emit func(
 				if err != nil {
 					return invalid
 				}
-				current[key+"_epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, time.Local).Unix()
-				current[key+"_epoch_utc"] = ts.Unix()
+				current[key+"_epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, o.Location).Unix()
+				if strings.HasSuffix(s, "+0000") {
+					current[key+"_epoch_utc"] = ts.Unix()
+				}
+			} else if strings.HasPrefix(line, "Context:") && current != nil {
+				// SELinux contexts are omitted from the jc stat schema.
+				continue
+			} else if m := statBSD.FindStringSubmatch(line); m != nil {
+				r := object{}
+				for i, k := range strings.Fields("unix_device inode flags links user group rdev size access_time modify_time change_time birth_time block_size blocks unix_flags file") {
+					v := m[i+1]
+					r[k] = v
+					if !raw {
+						switch k {
+						case "unix_device", "inode", "links", "rdev", "size", "block_size", "blocks":
+							r[k] = number(v, false)
+						case "access_time", "modify_time", "change_time", "birth_time":
+							r[k+"_epoch_utc"] = nil
+							r[k+"_epoch"] = nil
+							if ts, e := time.ParseInLocation("Jan _2 15:04:05 2006", v, o.Location); e == nil {
+								r[k+"_epoch"] = ts.Unix()
+							}
+						}
+					}
+				}
+				if err := emit(Record{Data: r}); err != nil {
+					return err
+				}
 			} else {
 				return invalid
 			}

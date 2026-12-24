@@ -82,25 +82,57 @@ func capture(name string) Parser {
 	}
 }
 
-func localEpoch(t time.Time) int64 {
-	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.Local).Unix()
-}
-
 func clockData(name string) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
 		text := strings.TrimSpace(string(b))
 		switch name {
+		case "uname":
+			f := strings.Fields(text)
+			if len(f) < 4 {
+				return nil, errors.New("expected uname -a output")
+			}
+			r := object{"kernel_name": f[0], "node_name": f[1], "kernel_release": f[2]}
+			end := len(f)
+			if f[0] == "Linux" && end >= 5 {
+				end--
+				r["operating_system"] = f[end]
+				r["processor"] = "unknown"
+				r["hardware_platform"] = "unknown"
+				if end >= 7 && (f[end-2] == f[end-3] || f[end-1] == f[end-2] || strings.HasPrefix(f[end-2], "arm")) {
+					r["processor"] = f[end-1]
+					r["hardware_platform"] = f[end-2]
+					end -= 2
+				}
+			}
+			r["machine"] = f[end-1]
+			r["kernel_version"] = strings.Join(f[3:end-1], " ")
+			return r, nil
 		case "date":
-			ts, err := time.Parse(time.UnixDate, text)
+			text = strings.Join(strings.Fields(text), " ")
+			var ts time.Time
+			var err error
+			for _, layout := range []string{time.UnixDate, "Mon Jan 2 03:04:05 PM MST 2006", "Mon Jan 2 15:04:05 -0700 2006"} {
+				ts, err = time.Parse(layout, text)
+				if err == nil {
+					break
+				}
+			}
 			if err != nil {
 				return nil, err
 			}
-			r := calendar(ts, true)
 			zone, _ := ts.Zone()
+			aware := zone == "UTC" || zone == "GMT"
+			r := calendar(ts, aware)
 			r["timezone"] = zone
-			r["timezone_aware"] = true
-			r["epoch"] = localEpoch(ts)
-			r["epoch_utc"] = ts.Unix()
+			r["timezone_aware"] = aware
+			r["epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, o.Location).Unix()
+			r["week_of_year"] = (ts.YearDay() + 6 - (int(ts.Weekday())+6)%7) / 7
+			if aware {
+				r["epoch_utc"] = ts.Unix()
+			} else {
+				r["epoch_utc"] = nil
+				r["utc_offset"] = nil
+			}
 			return r, nil
 		case "uptime":
 			var row object
@@ -127,12 +159,23 @@ func clockData(name string) Parser {
 				if !ok {
 					continue
 				}
-				key := fieldKey(k)
+				key := strings.ToLower(strings.Join(strings.Fields(k), "_"))
+				if strings.HasSuffix(key, "dst_change") || key == "warning" || strings.HasPrefix(key, "dst_") && key != "dst_active" {
+					break
+				}
 				v = strings.TrimSpace(v)
 				row[key] = v
 				if !o.Raw {
 					if v == "yes" || v == "no" {
 						row[key] = v == "yes"
+					}
+					switch key {
+					case "packet_count", "version", "stratum":
+						row[key] = number(v, false)
+					case "offset", "delay", "jitter", "frequency":
+						unit := strings.TrimLeft(v, "0123456789+-.")
+						row[key+"_unit"] = unit
+						row[key] = rate(strings.TrimSuffix(v, unit), false)
 					}
 					if key == "universal_time" {
 						if ts, err := time.Parse("Mon 2006-01-02 15:04:05 MST", v); err == nil {
