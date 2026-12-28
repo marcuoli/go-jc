@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"howett.net/plist"
 	"time"
+
+	"howett.net/plist"
 )
 
 // Check the offset table before decoding. Repeated offsets can otherwise
@@ -77,7 +78,7 @@ func checkPlist(data []byte) error {
 func plistData(value any, loc *time.Location) any {
 	switch v := value.(type) {
 	case time.Time:
-		return v.UTC().Format("2006-01-02T15:04:05.999999")
+		return documentISO(v.UTC().Round(time.Microsecond), false)
 	case []byte:
 		return hexOctets(v)
 	case plist.UID:
@@ -92,8 +93,8 @@ func plistData(value any, loc *time.Location) any {
 				// plistlib returns naive UTC wall-clock fields. jc interprets those
 				// fields in the capture location when producing its epoch companion.
 				ts = ts.UTC().Round(time.Microsecond)
-				v[key] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), ts.Nanosecond(), loc).Unix()
-				v[key+"_iso"] = plistData(ts, loc)
+				wall := time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), ts.Nanosecond(), loc)
+				documentTimestamp(v, key, wall, documentISO(ts, false))
 			} else {
 				v[key] = plistData(item, loc)
 			}

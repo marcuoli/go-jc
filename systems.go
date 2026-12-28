@@ -8,6 +8,40 @@ import (
 	"time"
 )
 
+// OpenSSH accepts concatenated duration terms. Bare numbers are seconds.
+func sshSeconds(value string) any {
+	fields := strings.Fields(value)
+	if len(fields) == 0 {
+		return nil
+	}
+	s := strings.ToLower(fields[0])
+	var total int64
+	for len(s) > 0 {
+		i := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == 0 || i > 10 {
+			return nil
+		}
+		n, _ := strconv.ParseInt(s[:i], 10, 64)
+		s = s[i:]
+		if s != "" {
+			scale := map[byte]int64{'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800}[s[0]]
+			if scale == 0 {
+				return nil
+			}
+			n *= scale
+			s = s[1:]
+		}
+		total += n
+		if total > 2147483647 {
+			return nil
+		}
+	}
+	return total
+}
+
 func sshConfig(server bool) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
 		rows := []any{}
@@ -36,6 +70,10 @@ func sshConfig(server bool) Parser {
 				skipMatch = false
 			}
 			if key == "match" {
+				if !server && row["host"] != nil {
+					rows = append(rows, row)
+					row = object{}
+				}
 				skipMatch = !strings.EqualFold(value, "all")
 				continue
 			}
@@ -78,11 +116,7 @@ func sshConfig(server bool) Parser {
 						fields = fields[1:]
 					}
 					if len(fields) > 0 {
-						if n, err := strconv.Atoi(fields[0]); err == nil {
-							row[key+"_seconds"] = n
-						} else if d, err := time.ParseDuration(fields[0]); err == nil {
-							row[key+"_seconds"] = int64(d.Seconds())
-						}
+						row[key+"_seconds"] = sshSeconds(fields[0])
 					}
 				}
 			case "subsystem":
@@ -111,7 +145,12 @@ func sshConfig(server bool) Parser {
 					row[key] = strings.Fields(value)
 					continue
 				}
-			case "canonicalizemaxdots", "connectionattempts", "numberofpasswordprompts", "protocol", "requiredrsasize", "serveralivecountmax", "connecttimeout", "forwardx11timeout", "serveraliveinterval":
+			case "connecttimeout", "forwardx11timeout", "serveraliveinterval", "clientaliveinterval", "logingracetime":
+				if !o.Raw {
+					row[key] = sshSeconds(value)
+					continue
+				}
+			case "canonicalizemaxdots", "connectionattempts", "numberofpasswordprompts", "protocol", "requiredrsasize", "serveralivecountmax":
 				if !server && !o.Raw {
 					row[key] = number(value, false)
 					continue
@@ -119,7 +158,7 @@ func sshConfig(server bool) Parser {
 			}
 			if server && !o.Raw {
 				switch key {
-				case "clientalivecountmax", "clientaliveinterval", "logingracetime", "maxauthtries", "maxsessions", "x11displayoffset", "x11maxdisplays":
+				case "clientalivecountmax", "maxauthtries", "maxsessions", "x11displayoffset", "x11maxdisplays":
 					row[key] = number(value, false)
 					continue
 				case "maxstartups", "rekeylimit":

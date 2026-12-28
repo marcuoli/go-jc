@@ -35,23 +35,60 @@ func finiteValues(v any) any {
 	}
 	return v
 }
-func tomlDates(value any) any {
+
+// jc stores fractional seconds at microsecond precision and rounds epoch
+// seconds to the nearest even integer at a tie, including before 1970.
+func documentTimestamp(row object, key string, t time.Time, iso string) {
+	sec := t.Unix()
+	us := t.Nanosecond() / 1000
+	if us > 500000 || us == 500000 && sec%2 != 0 {
+		sec++
+	}
+	row[key] = sec
+	if _, exists := row[key+"_iso"]; !exists {
+		row[key+"_iso"] = iso
+	}
+}
+
+func documentISO(t time.Time, offset bool) string {
+	layout := "2006-01-02T15:04:05"
+	if t.Nanosecond() >= 1000 {
+		layout += ".000000"
+	}
+	if offset {
+		layout += "-07:00"
+	}
+	return t.Format(layout)
+}
+
+func tomlDates(value any, loc *time.Location) any {
 	switch v := value.(type) {
 	case []any:
 		for i, item := range v {
-			v[i] = tomlDates(item)
+			v[i] = tomlDates(item, loc)
 		}
 	case map[string]any:
-		for k, item := range v {
-			if ts, ok := item.(time.Time); ok {
-				v[k] = ts.Unix()
-				v[k+"_iso"] = tomlDates(ts)
-			} else {
-				v[k] = tomlDates(item)
+		for key, item := range v {
+			switch t := item.(type) {
+			case time.Time:
+				documentTimestamp(v, key, t, documentISO(t, true))
+			case toml.LocalDateTime:
+				documentTimestamp(v, key, t.AsTime(loc), documentISO(t.AsTime(time.UTC), false))
+			default:
+				v[key] = tomlDates(item, loc)
 			}
 		}
 	case time.Time:
-		return v.Format("2006-01-02T15:04:05.999999-07:00")
+		return documentISO(v, true)
+	case toml.LocalDateTime:
+		return documentISO(v.AsTime(time.UTC), false)
+	case toml.LocalTime:
+		v.Precision = 0
+		v.Nanosecond = v.Nanosecond / 1000 * 1000
+		if v.Nanosecond != 0 {
+			v.Precision = 6
+		}
+		return v.String()
 	}
 	return value
 }
@@ -61,7 +98,7 @@ func parseTOML(_ context.Context, b []byte, o Options) (any, error) {
 	if err := toml.Unmarshal(b, &v); err != nil {
 		return nil, err
 	}
-	tomlDates(v)
+	tomlDates(v, o.Location)
 	if o.nullNonFinite {
 		finiteValues(v)
 	}

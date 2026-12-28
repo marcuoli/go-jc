@@ -169,11 +169,26 @@ func revocationList(c *x509.RevocationList) any {
 	return map[string]any{"tbs_cert_list": body, "signature_algorithm": sig, "signature": hexOctets(c.Signature)}
 }
 
+func matchesPEM(name, label string) bool {
+	switch name {
+	case "x509-cert":
+		return label == "CERTIFICATE" || label == "X509 CERTIFICATE" || label == "TRUSTED CERTIFICATE"
+	case "x509-csr":
+		return label == "CERTIFICATE REQUEST" || label == "NEW CERTIFICATE REQUEST"
+	case "x509-crl":
+		return label == "X509 CRL"
+	}
+	return false
+}
+
 // Parse the original DER bytes intact. Trimming whitespace from binary
 // input can remove the last byte of a signature.
 func documents(name string) Parser {
 	return func(ctx context.Context, b []byte, _ Options) (any, error) {
 		rows := []any{}
+		if len(bytes.TrimSpace(b)) == 0 {
+			return rows, nil
+		}
 		armored := bytes.Contains(b, []byte("-----BEGIN ")) && (len(b) == 0 || b[0] != 0x30)
 		for len(b) > 0 {
 			if err := ctx.Err(); err != nil {
@@ -186,7 +201,7 @@ func documents(name string) Parser {
 					return nil, errors.New("invalid PEM")
 				}
 				b = bytes.TrimSpace(rest)
-				if strings.HasSuffix(block.Type, "PRIVATE KEY") || block.Type == "PUBLIC KEY" {
+				if !matchesPEM(name, block.Type) {
 					continue
 				}
 				der = block.Bytes
@@ -224,7 +239,7 @@ func documents(name string) Parser {
 			}
 			rows = append(rows, item)
 		}
-		if len(rows) == 0 {
+		if armored && name == "x509-crl" && len(rows) == 0 {
 			return nil, errors.New("missing document")
 		}
 		return rows, nil

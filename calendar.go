@@ -69,12 +69,15 @@ func parseCalendar(ctx context.Context, b []byte, o Options) (any, error) {
 		v := parts[1]
 		attr := calendarParts(parts[0], ';', false)
 		key := fieldKey(attr[0])
+		if key == "begin" || key == "end" {
+			v = strings.ToUpper(v)
+		}
 		switch key {
 		case "begin":
 			switch v {
 			case "VEVENT", "VTODO", "VJOURNAL":
 				item = object{"type": v}
-				items = append(items, item)
+				alarm = nil
 			case "VALARM":
 				if item != nil {
 					alarm = object{}
@@ -86,10 +89,18 @@ func parseCalendar(ctx context.Context, b []byte, o Options) (any, error) {
 			switch v {
 			case "VALARM":
 				alarm = nil
+				continue
 			case "VEVENT", "VTODO", "VJOURNAL":
-				item = nil
-				alarm = nil
+				if item == nil || item["type"] != v {
+					continue
+				}
+				items = append(items, item)
+			case "VCALENDAR":
+			default:
+				continue
 			}
+			item = nil
+			alarm = nil
 			continue
 		}
 		if item == nil {
@@ -172,7 +183,7 @@ func parseCalendar(ctx context.Context, b []byte, o Options) (any, error) {
 			if t.IsZero() {
 				continue
 			}
-			if strings.HasSuffix(v, "Z") || len(v) > 15 || zone == "UTC" || zone == "GMT" {
+			if strings.HasSuffix(v, "Z") || len(v) > 15 || zone == "UTC" || zone == "Etc/UTC" || zone == "Etc/GMT" || zone == "GMT" {
 				item[key+"_epoch_utc"] = t.Unix()
 			} else if zone == "" {
 				item[key+"_epoch"] = t.Unix()
@@ -201,12 +212,18 @@ func calendarZones(lines []string) map[string]calendarZone {
 	var id string
 	var rule calendarRule
 	inside := false
+	var from, to, invalid bool
 	for _, line := range lines {
 		key, v, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
-		if line == "BEGIN:VTIMEZONE" {
+		key = strings.ToUpper(key)
+		if key == "BEGIN" || key == "END" {
+			v = strings.ToUpper(v)
+		}
+		if key == "BEGIN" && v == "VTIMEZONE" {
+			invalid = false
 			inside = true
 			id = ""
 			continue
@@ -219,11 +236,16 @@ func calendarZones(lines []string) map[string]calendarZone {
 			id = v
 		case "BEGIN":
 			rule = calendarRule{}
+			from, to = false, false
 		case "DTSTART":
 			_, rule.start = calendarTime(v, time.UTC)
+		case "TZOFFSETFROM":
+			_, err := time.Parse("-0700", v)
+			from = err == nil
 		case "TZOFFSETTO":
 			if t, err := time.Parse("-0700", v); err == nil {
 				_, rule.offset = t.Zone()
+				to = true
 			}
 		case "RRULE":
 			for _, piece := range strings.Split(v, ";") {
@@ -255,7 +277,14 @@ func calendarZones(lines []string) map[string]calendarZone {
 		case "END":
 			if v == "VTIMEZONE" {
 				inside = false
-			} else if (v == "STANDARD" || v == "DAYLIGHT") && id != "" && !rule.start.IsZero() {
+				if invalid {
+					delete(zones, id)
+				}
+			} else if (v == "STANDARD" || v == "DAYLIGHT") && id != "" {
+				if !from || !to || rule.start.IsZero() {
+					invalid = true
+					continue
+				}
 				zones[id] = append(zones[id], rule)
 			}
 		}

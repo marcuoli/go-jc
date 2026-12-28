@@ -33,6 +33,10 @@ reads. Callers control cancellation of blocked I/O. Inspect the error before con
 Data. Use WithRaw(true) for unconverted fields. Returned values can include json.Number.
 For wall-clock timestamps, pass `jc.WithLocation(loc)` with the capture host's
 time zone from `time.LoadLocation`. The default is the local time zone.
+TOML and plist dictionary timestamps use the nearest whole second, with ties
+rounded to even. A generated `_iso` field never replaces a document field.
+CSV streams sample up to 100 physical lines before emitting records. Use TSV
+when the separator must be a tab.
 
 For long input, call `jc.Stream(ctx, "syslog-bsd-s", reader, consume)` with
 `consume func(jc.Record) error`. Returning an error stops delivery. Use Stream

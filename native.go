@@ -266,55 +266,36 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 	default:
 		return fmt.Errorf("unsupported stream %q", name)
 	}
-	comma, trim := ',', false
-	if !options(opts).buffered {
-		// jc needs a second physical line to distinguish line endings. Replay
-		// the prefix through encoding/csv so quoted newlines stay in one record.
-		br := bufio.NewReader(contextReader{ctx, r})
-		var prefix bytes.Buffer
-		for {
-			part, err := br.ReadSlice('\n')
-			if prefix.Len()+len(part) > 64<<20 {
-				return fmt.Errorf("delimited header exceeds 64 MiB")
-			}
-			prefix.Write(part)
-			if err == bufio.ErrBufferFull {
-				continue
-			}
-			if err != nil && err != io.EOF {
-				return err
-			}
-			break
+	// Sample bounded physical lines, retaining the original bytes for quoted
+	// records and replaying the sample before reading the rest of the stream.
+	br := bufio.NewReader(contextReader{ctx, r})
+	var prefix bytes.Buffer
+	lines := 0
+	for lines < 100 && prefix.Len() < 64<<20 {
+		part, err := br.ReadSlice('\n')
+		prefix.Write(part)
+		if err == bufio.ErrBufferFull {
+			continue
 		}
-		if prefix.Len() == 0 {
-			return nil
-		}
-		if _, err := br.Peek(1); err != nil {
-			if err == io.EOF {
-				return fmt.Errorf("Unable to detect line endings. Please try the non-streaming %s parser instead.", strings.ToUpper(name[:3]))
-			}
+		if err != nil && err != io.EOF {
 			return err
 		}
-		header := bytes.TrimPrefix(prefix.Bytes(), []byte("\xef\xbb\xbf"))
-		comma, trim = csvDialect(header)
-		r = io.MultiReader(bytes.NewReader(header), br)
-	}
-	if options(opts).buffered {
-		br := bufio.NewReaderSize(r, 8192)
-		sample, _ := br.Peek(br.Size())
-		sample = bytes.TrimPrefix(sample, []byte("\xef\xbb\xbf"))
-		br.Discard(br.Buffered() - len(sample))
-		comma, trim = csvDialect(sample)
-		if bytes.ContainsRune(sample, '\r') && !bytes.ContainsRune(sample, '\n') {
-			data, err := io.ReadAll(br)
-			if err != nil {
-				return err
-			}
-			r = bytes.NewReader(bytes.ReplaceAll(data, []byte("\r"), []byte("\n")))
-		} else {
-			r = br
+		if len(part) > 0 {
+			lines++
+		}
+		if err == io.EOF {
+			break
 		}
 	}
+	sample := bytes.TrimPrefix(prefix.Bytes(), []byte("\xef\xbb\xbf"))
+	if lines == 1 && !options(opts).buffered && len(bytes.TrimSpace(sample)) > 0 {
+		return fmt.Errorf("Unable to detect line endings. Please try the non-streaming %s parser instead.", strings.ToUpper(name[:3]))
+	}
+	if options(opts).buffered && bytes.ContainsRune(sample, '\r') && !bytes.ContainsRune(sample, '\n') {
+		sample = bytes.ReplaceAll(sample, []byte("\r"), []byte("\n"))
+	}
+	comma, trim := csvDialect(sample)
+	r = io.MultiReader(bytes.NewReader(sample), br)
 	d := csv.NewReader(contextReader{ctx, r})
 	d.Comma = comma
 	d.TrimLeadingSpace = trim
@@ -367,23 +348,50 @@ func Stream(ctx context.Context, name string, r io.Reader, emit func(Record) err
 	}
 }
 func csvDialect(sample []byte) (rune, bool) {
-	header, _, _ := strings.Cut(strings.TrimLeft(string(sample), "\r\n"), "\n")
-	header, _, _ = strings.Cut(header, "\r")
-	counts := map[rune]int{}
+	var masked strings.Builder
 	quoted := false
-	for _, c := range header {
+	for _, c := range string(sample) {
 		if c == '"' {
 			quoted = !quoted
-		} else if !quoted {
-			counts[c]++
+		}
+		if !quoted || c == '"' {
+			masked.WriteRune(c)
 		}
 	}
-	for _, sep := range []rune{',', '\t', '|', ';', ' '} {
-		if counts[sep] == 0 {
+	// jc reads up to 100 physical lines but infers the dialect only from
+	// the first ten nonblank records, after masking quoted newlines.
+	rows := make([]string, 0, 10)
+	for line := range strings.SplitSeq(masked.String(), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) != "" {
+			rows = append(rows, line)
+		}
+		if len(rows) == 10 {
+			break
+		}
+	}
+	if len(rows) == 0 {
+		return ',', false
+	}
+	header := rows[0]
+	sniff := strings.Join(rows, "\n")
+	for _, sep := range []string{",", "\t", "|", ";", ":", " "} {
+		count := strings.Count(header, sep)
+		if count == 0 {
 			continue
 		}
-		s := string(sep)
-		return sep, sep != ' ' && sep != '\t' && (counts[sep] == strings.Count(header, s+" ") || strings.Contains(header, s+" \""))
+		consistent := true
+		for _, row := range rows[1:] {
+			if strings.Count(row, sep) != count {
+				consistent = false
+				break
+			}
+		}
+		if !consistent && !strings.Contains(header, "\""+sep) && !strings.Contains(header, sep+"\"") {
+			continue
+		}
+		trim := sep != " " && sep != "\t" && (count == strings.Count(header, sep+" ") || strings.Contains(sniff, sep+" \""))
+		return rune(sep[0]), trim
 	}
 	return ',', false
 }
