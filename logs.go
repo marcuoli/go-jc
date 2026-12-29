@@ -12,7 +12,7 @@ import (
 
 var bsdLine = regexp.MustCompile("^(?:<([0-9]+)>)?([A-Z][a-z]{2} +[0-9]+ [0-9:]+) ([^ ]+) ([^ :(\\[]+)(.*)$")
 var sysLine = regexp.MustCompile("^(?:<([0-9]+)>)?(?:([0-9]+) )?([^ ]+) ([^ ]+) ([^ ]+) ([^ ]+) ([^ ]+) (.*)$")
-var accessLine = regexp.MustCompile(`^(\S+) (\S+) (\S+) \[([^\]]+)\] "([^"]*)" (\S+) (\S+)(?: "([^"]*)" "([^"]*)")?(.*)$`)
+var accessLine = regexp.MustCompile(`^(\S+) (\S+) (.+?) \[([^\]]+)\] "((?:\\.|[^"\\])*|.*?)" (-|\d{3}) (-|\d+)\s?(?:"((?:\\.|[^"\\])*)"\s?)?(?:"((?:\\.|[^"\\])*)"\s?)?(.*)$`)
 
 func logEntry(name, line string, raw bool, loc *time.Location) map[string]any {
 	invalid := map[string]any{"unparsable": line}
@@ -86,18 +86,32 @@ func logEntry(name, line string, raw bool, loc *time.Location) map[string]any {
 		if m == nil {
 			return invalid
 		}
-		ts, err := time.Parse("02/Jan/2006:15:04:05 -0700", m[4])
+		ts, err := time.Parse("2/Jan/2006:15:04:05 -0700", m[4])
 		if err != nil {
 			return invalid
 		}
-		r := map[string]any{"host": m[1], "ident": m[2], "authuser": m[3], "date": m[4], "month": ts.Format("Jan"), "tz": ts.Format("-0700"), "request": m[5], "status": number(m[6], raw), "bytes": number(m[7], raw), "referer": nullable(m[8]), "user_agent": nullable(m[9]), "extra": m[10]}
+		r := map[string]any{"host": m[1], "ident": m[2], "authuser": m[3], "date": m[4], "month": ts.Format("Jan"), "tz": m[4][len(m[4])-5:], "request": m[5], "status": number(m[6], raw), "bytes": number(m[7], raw), "referer": nullable(m[8]), "user_agent": nullable(m[9]), "extra": m[10]}
 		for key, layout := range map[string]string{"day": "02", "year": "2006", "hour": "15", "minute": "04", "second": "05"} {
 			r[key] = number(ts.Format(layout), raw)
 		}
-		if parts := strings.Fields(m[5]); len(parts) == 3 {
-			r["request_method"] = parts[0]
-			r["request_url"] = parts[1]
-			r["request_version"] = parts[2]
+		if raw {
+			r["day"], _, _ = strings.Cut(m[4], "/")
+			spans := accessLine.FindStringSubmatchIndex(line)
+			if spans[16] >= 0 {
+				r["referer"] = m[8]
+			}
+			if spans[18] >= 0 {
+				r["user_agent"] = m[9]
+			}
+		}
+		if method, rest, ok := strings.Cut(strings.TrimRight(m[5], " "), " "); ok {
+			r["request_method"] = method
+			r["request_version"] = nil
+			if i := strings.LastIndex(rest, " "); i >= 0 && (strings.HasPrefix(rest[i+1:], "HTTP/") || strings.HasPrefix(rest[i+1:], "HTTPS/")) {
+				r["request_version"] = rest[i+1:]
+				rest = rest[:i]
+			}
+			r["request_url"] = rest
 		}
 		if !raw {
 			for _, key := range []string{"ident", "authuser", "bytes", "referer", "user_agent", "extra"} {
@@ -107,6 +121,9 @@ func logEntry(name, line string, raw bool, loc *time.Location) map[string]any {
 			}
 			r["epoch"] = time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), 0, loc).Unix()
 			r["epoch_utc"] = nil
+			if _, offset := ts.Zone(); offset == 0 {
+				r["epoch_utc"] = ts.Unix()
+			}
 		}
 		return r
 	}

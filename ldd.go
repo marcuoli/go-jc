@@ -53,7 +53,7 @@ func linkedLibraries(ctx context.Context, b []byte, o Options) (any, error) {
 		if !ok && address == nil {
 			continue
 		}
-		if !o.Raw && path == "not found" {
+		if path == "not found" {
 			path = ""
 		}
 		file["dependencies"] = append(entries(file["dependencies"]), object{"name": name, "path": nullable(path), "address": address})

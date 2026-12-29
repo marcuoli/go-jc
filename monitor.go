@@ -84,7 +84,7 @@ records:
 			if detail != nil && f[0] != "Vr" {
 				if len(f) == 12 && f[0] == "4" {
 					for i, k := range strings.Fields("vr hl tos len id flg off ttl pro cks") {
-						if raw {
+						if raw && !o.buffered {
 							detail[k] = f[i]
 						} else if n, e := strconv.ParseUint(f[i], 16, 64); e == nil {
 							detail[k] = n
@@ -157,6 +157,9 @@ records:
 				current["round_trip_ms_stddev"] = nil
 				for i, k := range []string{"min", "avg", "max", "stddev"} {
 					if i < len(values) {
+						if raw && o.buffered && i == 2 && len(values) == 3 && len(f) > 4 {
+							values[i] += " " + f[4]
+						}
 						if bsd && terminated && i == len(values)-1 {
 							values[i] += "\n"
 						}
@@ -180,7 +183,7 @@ records:
 				reply["timestamp"] = ts
 			}
 			switch {
-			case pingReply.MatchString(line) && (!o.buffered || pingReply.FindStringSubmatch(line)[5] != ""):
+			case pingReply.MatchString(line) && (!o.buffered || strings.Contains(line, "icmp_req=") || pingReply.FindStringSubmatch(line)[5] != ""):
 				m := pingReply.FindStringSubmatch(line)
 				reply["type"] = "reply"
 				reply["response_bytes"] = number(m[1], raw)

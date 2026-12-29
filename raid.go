@@ -18,7 +18,8 @@ func raidNumber(s string, raw bool) any {
 	return n
 }
 
-func raidMember(f []string, header string, raw bool) object {
+func raidMember(line, header string, raw bool) object {
+	f := strings.Fields(line)
 	if len(f) < 4 {
 		return nil
 	}
@@ -29,7 +30,14 @@ func raidMember(f []string, header string, raw bool) object {
 		}
 		return row
 	}
-	if f[0] == "this" {
+	// Examine output has a second index. Raw mode retains its original spacing.
+	if f[0] == "this" || len(f) > 4 && f[1] == f[0] && strings.Trim(f[4], "0123456789") == "" {
+		if raw {
+			tail := strings.TrimSpace(line[len(f[0]):])
+			f[1] = line[:len(line)-len(tail)+len(f[1])]
+		} else if f[0] != "this" {
+			f[1] = f[0] + f[1]
+		}
 		f = f[1:]
 	} else if len(f) > 4 && f[1] == f[0] && strings.Trim(f[4], "0123456789") == "" {
 		f[1] = f[0] + f[1]
@@ -74,7 +82,7 @@ func parseRAID(ctx context.Context, b []byte, o Options) (any, error) {
 			continue
 		}
 		if table != "" {
-			if member := raidMember(strings.Fields(s), table, o.Raw); member != nil {
+			if member := raidMember(s, table, o.Raw); member != nil {
 				r["device_table"] = append(r["device_table"].([]any), member)
 			}
 			continue

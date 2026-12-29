@@ -285,7 +285,10 @@ func windowsInterfaces(ctx context.Context, b []byte, o Options) (any, error) {
 			addr, status, _ := strings.Cut(v, "(")
 			host, zone, _ := strings.Cut(strings.TrimSpace(addr), "%")
 			item := object{"address": host, "prefix_length": raidNumber(zone, o.Raw), "status": nullable(strings.TrimSuffix(status, ")"))}
-			if key != "link_local_ipv6_address" {
+			if o.Raw {
+				item["address"] = strings.TrimSpace(addr)
+			}
+			if o.Raw || key != "link_local_ipv6_address" {
 				delete(item, "prefix_length")
 			}
 			row[key+"es"] = append(entries(row[key+"es"]), item)
@@ -368,6 +371,10 @@ func power(ctx context.Context, b []byte, o Options) (any, error) {
 		}
 		key := fieldKey(k)
 		v = strings.TrimSpace(v)
+		if o.Raw {
+			section[key] = v
+			continue
+		}
 		section[key] = strings.Trim(v, "'")
 		if key == "updated" {
 			stamp, ago, _ := strings.Cut(v, " (")

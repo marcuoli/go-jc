@@ -85,6 +85,9 @@ func systemTable(name string) Parser {
 				}
 				if o.Raw {
 					row["s"] = state
+					if state == " " {
+						row["s"] = "~"
+					}
 				} else {
 					row["state"] = nullable(strings.TrimSpace(state))
 				}

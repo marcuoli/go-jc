@@ -105,6 +105,8 @@ func adaptDF(data any, variant string, raw bool) {
 			continue
 		}
 		if raw {
+			rename(row, "capacity_percent", "capacity")
+			rename(row, "iused_percent", "%iused")
 			if value, ok := row["use_percent"]; ok {
 				row["use%"] = value
 				delete(row, "use_percent")

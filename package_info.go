@@ -31,6 +31,18 @@ func packageDetails(name string) Parser {
 				k = "description"
 			}
 			row[k] = v
+			if pac && o.Raw {
+				if v == "None" {
+					row[k] = nil
+					if k == "optional_deps" || k == "required_by" || k == "backup_files" {
+						delete(row, k)
+					}
+				} else if k == "required_by" || k == "backup_files" {
+					row[k] = strings.Split(v, "\n")
+				} else if k == "optional_deps" {
+					row[k] = accountSeparator.Split(v, -1)
+				}
+			}
 			if o.Raw {
 				return
 			}
@@ -116,6 +128,11 @@ func packageDetails(name string) Parser {
 			}
 			if rpm && key == "description" || !rpm && strings.ContainsRune(" \t\v\f", rune(line[0])) {
 				if pac {
+					if o.Raw && (key == "backup_files" || key == "required_by") {
+						value.WriteByte('\n')
+						value.WriteString(strings.TrimSpace(line))
+						continue
+					}
 					if key != "description" {
 						value.WriteByte(' ')
 					}

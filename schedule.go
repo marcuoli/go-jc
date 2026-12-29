@@ -3,6 +3,7 @@ package jc
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -21,7 +22,11 @@ func cron(withUser bool) Parser {
 				continue
 			}
 			if key, value, ok := strings.Cut(line, "="); ok && !strings.ContainsAny(strings.TrimSpace(key), " \t") {
-				variables = append(variables, map[string]any{"name": strings.TrimSpace(key), "value": strings.Trim(strings.TrimSpace(value), "\"")})
+				value = strings.TrimSpace(value)
+				if !o.Raw {
+					value = strings.Trim(value, "\"")
+				}
+				variables = append(variables, object{"name": strings.TrimSpace(key), "value": value})
 				continue
 			}
 			invalid := fmt.Errorf("invalid schedule line %d", i+1)
@@ -70,6 +75,8 @@ func cron(withUser bool) Parser {
 	}
 }
 
+var playlistAttribute = regexp.MustCompile(`([\w-]+)="([^"]*)"`)
+
 func playlist(ctx context.Context, b []byte, o Options) (any, error) {
 	rows := []any{}
 	item := map[string]any{}
@@ -79,9 +86,24 @@ func playlist(ctx context.Context, b []byte, o Options) (any, error) {
 		}
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "#EXTINF:") {
-			duration, title, _ := strings.Cut(line[8:], ",")
-			item["runtime"] = number(duration, o.Raw)
-			item["display"] = title
+			duration, title := line[8:], ""
+			quoted := false
+			for i, c := range duration {
+				if c == '"' {
+					quoted = !quoted
+				}
+				if c == ',' && !quoted {
+					title = duration[i+1:]
+					duration = duration[:i]
+					break
+				}
+			}
+			seconds, attrs, _ := strings.Cut(duration, " ")
+			item["runtime"] = number(seconds, o.Raw)
+			for _, m := range playlistAttribute.FindAllStringSubmatch(attrs, -1) {
+				item[m[1]] = m[2]
+			}
+			item["display"] = strings.TrimSpace(title)
 		} else if line != "" && !strings.HasPrefix(line, "#") {
 			item["path"] = line
 			rows = append(rows, item)

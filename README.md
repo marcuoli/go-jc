@@ -1,7 +1,7 @@
 # go-jc
 
 Pure Go SDK and CLI for parsing captured command output, configuration files and logs.
-This development version targets [jc 1.27.0](https://github.com/kellyjonbrazil/jc/releases/tag/v1.27.0).
+This release targets [jc 1.27.0](https://github.com/kellyjonbrazil/jc/releases/tag/v1.27.0).
 All 208 [catalog entries](docs/parsers.txt) have raw and processed comparison tests.
 The pinned fixture suite passes. Compatibility outside the tested inputs remains
 under review in issue #1.
@@ -33,6 +33,10 @@ reads. Callers control cancellation of blocked I/O. Inspect the error before con
 Data. Use WithRaw(true) for unconverted fields. Returned values can include json.Number.
 For wall-clock timestamps, pass `jc.WithLocation(loc)` with the capture host's
 time zone from `time.LoadLocation`. The default is the local time zone.
+TOML and plist dictionary timestamps use the nearest whole second, with ties
+rounded to even. A generated `_iso` field never replaces a document field.
+CSV streams sample up to 100 physical lines before emitting records. Use TSV
+when the separator must be a tab.
 
 For long input, call `jc.Stream(ctx, "syslog-bsd-s", reader, consume)` with
 `consume func(jc.Record) error`. Returning an error stops delivery. Use Stream
@@ -48,9 +52,8 @@ This preserves missing counters as nil and accepts multiple addresses per interf
 
 ## CLI
 
-Install the preview CLI with `go install github.com/marcuoli/go-jc/cmd/go-jc@v0.1.0-alpha.1`.
-For the SDK, use `go get github.com/marcuoli/go-jc@v0.1.0-alpha.1`.
-The API may change before stable release.
+Install the CLI with `go install github.com/marcuoli/go-jc/cmd/go-jc@v0.1.0`.
+For the SDK, use `go get github.com/marcuoli/go-jc@v0.1.0`.
 
 ```sh
 go build ./cmd/go-jc
@@ -142,7 +145,16 @@ with both reference variables set.
   across 1,265 distinct input paths, including the deprecated airport parsers.
   Some inputs exercise multiple parsers. Four amixer cases also check separate
   processed output. Selected wall-clock captures use America/Los_Angeles.
-- The streaming suite compares 282 captures in both modes across 16 parsers
+  With Python enabled, the suite also asks jc for raw output for all 1,273
+  combinations. The two processes must use the same local time zone.
+- Another 152 buffered cases compare raw and processed results for inputs
+  outside the paired suite, including calendars, configuration files, binary
+  plists, certificates, requests and revocation lists. The comparison checks
+  whether both implementations reject unsupported input or data that cannot
+  be represented in JSON. It does not compare exception text.
+  X.509 output describes the captured data. Parsing a certificate does not
+  verify its signature, trust chain or validity.
+- The streaming suite compares 313 captures in both modes across all 21 parsers
   against the installed reference. It repeats both modes with recovery and
   compares the order of successful records and rejected lines. Error wording
   and records emitted before an unrecovered failure can differ.
@@ -150,5 +162,4 @@ with both reference variables set.
   modes, including direct selection, detection, empty inputs and kernel arguments.
 - CLI comparisons check decoded output and exit status for options, slices,
   metadata, slurp, non-finite values and malformed input across all 21 streams.
-- The synthetic suite covers all 208 catalog names, including the remaining
-  five streams. These checks do not exercise every option or input variant.
+- The synthetic suite covers all 208 catalog names. These checks do not exercise every option or input variant.

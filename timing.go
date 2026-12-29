@@ -16,12 +16,19 @@ func parseTiming(ctx context.Context, b []byte, o Options) (any, error) {
 		if name := timingKeys[k]; name != "" {
 			k = name
 		}
+		if o.Raw && k == "command_being_timed" {
+			r[k] = v
+			return
+		}
 		v = strings.Trim(v, "\"%")
 		switch k {
 		case "user_time", "system_time", "real_time":
 			r[k] = rate(v, o.Raw)
 		case "cpu_percent":
 			r[k] = raidNumber(v, o.Raw)
+			if v == "?" {
+				r[k] = nil
+			}
 		case "elapsed_time":
 			r[k] = v
 			if o.Raw {

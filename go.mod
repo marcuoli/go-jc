@@ -1,6 +1,6 @@
 module github.com/marcuoli/go-jc
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/nao1215/jsonize v0.10.0

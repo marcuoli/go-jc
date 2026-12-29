@@ -8,10 +8,45 @@ import (
 	"time"
 )
 
+// OpenSSH accepts concatenated duration terms. Bare numbers are seconds.
+func sshSeconds(value string) any {
+	fields := strings.Fields(value)
+	if len(fields) == 0 {
+		return nil
+	}
+	s := strings.ToLower(fields[0])
+	var total int64
+	for len(s) > 0 {
+		i := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == 0 || i > 10 {
+			return nil
+		}
+		n, _ := strconv.ParseInt(s[:i], 10, 64)
+		s = s[i:]
+		if s != "" {
+			scale := map[byte]int64{'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800}[s[0]]
+			if scale == 0 {
+				return nil
+			}
+			n *= scale
+			s = s[1:]
+		}
+		total += n
+		if total > 2147483647 {
+			return nil
+		}
+	}
+	return total
+}
+
 func sshConfig(server bool) Parser {
 	return func(ctx context.Context, b []byte, o Options) (any, error) {
 		rows := []any{}
 		row := map[string]any{}
+		skipMatch := false
 		for _, line := range strings.Split(string(b), "\n") {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -26,18 +61,104 @@ func sshConfig(server bool) Parser {
 			}
 			key := strings.ToLower(line[:i])
 			value := strings.TrimLeft(line[i:], " \t=")
-			if !server && (key == "host" || key == "match") {
+			if !server && key == "host" {
 				if len(row) > 0 {
 					rows = append(rows, row)
 				}
 				row = map[string]any{}
-				if key == "host" {
-					row["host_list"] = strings.Fields(value)
+				row["host_list"] = strings.Fields(value)
+				skipMatch = false
+			}
+			if key == "match" {
+				if !server && row["host"] != nil {
+					rows = append(rows, row)
+					row = object{}
+				}
+				skipMatch = !strings.EqualFold(value, "all")
+				continue
+			}
+			if skipMatch {
+				continue
+			}
+			switch key {
+			case "include", "sendenv", "setenv", "acceptenv":
+				list, _ := row[key].([]string)
+				if o.Raw {
+					row[key] = append(list, value)
+				} else {
+					row[key] = append(list, strings.Fields(value)...)
+				}
+				continue
+			case "localforward", "remoteforward", "dynamicforward", "certificatefile", "identityfile":
+				row[key] = append(entries(row[key]), value)
+				continue
+			case "controlpersist", "rekeylimit":
+				if !server && !o.Raw {
+					fields := strings.Fields(value)
+					row[key+"_seconds"] = nil
+					if key == "rekeylimit" && len(fields) > 0 {
+						size := strings.ToUpper(fields[0])
+						unit := int64(1)
+						if len(size) > 0 {
+							switch size[len(size)-1] {
+							case 'K':
+								unit = 1 << 10
+							case 'M':
+								unit = 1 << 20
+							case 'G':
+								unit = 1 << 30
+							}
+						}
+						row[key+"_bytes"] = nil
+						if n, err := strconv.ParseInt(strings.TrimRight(size, "KMG"), 10, 64); err == nil && n >= 0 && n <= (1<<63-1)/unit {
+							row[key+"_bytes"] = n * unit
+						}
+						fields = fields[1:]
+					}
+					if len(fields) > 0 {
+						row[key+"_seconds"] = sshSeconds(fields[0])
+					}
+				}
+			case "subsystem":
+				parts := strings.Fields(value)
+				if server && len(parts) > 1 {
+					n := parts[0]
+					c := strings.TrimSpace(strings.TrimPrefix(value, n))
+					row["subsystem_list"] = append(entries(row["subsystem_list"]), object{"name": n, "command": c})
+					if !o.Raw {
+						row["subsystem"] = n
+						row["subsystem_command"] = c
+						continue
+					}
+				}
+			case "casignaturealgorithms", "ciphers", "gssapikexalgorithms", "hostbasedacceptedalgorithms", "hostkeyalgorithms", "kexalgorithms", "macs", "pubkeyacceptedalgorithms", "hostbasedacceptedkeytypes", "pubkeyacceptedkeytypes", "preferredauthentications", "proxyjump", "kbdinteractivedevices":
+				if value != "" && strings.ContainsAny(value[:1], "+-^") {
+					row[key+"_strategy"] = value[:1]
+					value = value[1:]
+				}
+				if !o.Raw {
+					row[key] = strings.Split(value, ",")
+					continue
+				}
+			case "canonicaldomains", "canonicalizepermittedcnames", "globalknownhostsfile", "ipqos", "logverbose", "permitremoteopen", "userknownhostsfile":
+				if !o.Raw {
+					row[key] = strings.Fields(value)
+					continue
+				}
+			case "connecttimeout", "forwardx11timeout", "serveraliveinterval", "clientaliveinterval", "logingracetime":
+				if !o.Raw {
+					row[key] = sshSeconds(value)
+					continue
+				}
+			case "canonicalizemaxdots", "connectionattempts", "numberofpasswordprompts", "protocol", "requiredrsasize", "serveralivecountmax":
+				if !server && !o.Raw {
+					row[key] = number(value, false)
+					continue
 				}
 			}
 			if server && !o.Raw {
 				switch key {
-				case "clientalivecountmax", "clientaliveinterval", "logingracetime", "maxauthtries", "maxsessions", "x11displayoffset", "x11maxdisplays":
+				case "clientalivecountmax", "maxauthtries", "maxsessions", "x11displayoffset", "x11maxdisplays":
 					row[key] = number(value, false)
 					continue
 				case "maxstartups", "rekeylimit":
@@ -51,21 +172,9 @@ func sshConfig(server bool) Parser {
 						}
 					}
 					continue
-				case "subsystem":
-					n, c, _ := strings.Cut(value, " ")
-					row["subsystem"] = n
-					row["subsystem_command"] = c
-					row["subsystem_list"] = append(entries(row["subsystem_list"]), object{"name": n, "command": c})
-					continue
-				case "acceptenv", "authorizedkeysfile", "ipqos", "permitopen", "permitlisten":
+				case "authorizedkeysfile", "ipqos", "permitopen", "permitlisten":
 					list, _ := row[key].([]string)
 					row[key] = append(list, strings.Fields(value)...)
-					continue
-				case "casignaturealgorithms", "ciphers", "gssapikexalgorithms", "hostbasedacceptedalgorithms", "hostkeyalgorithms", "kexalgorithms", "macs", "pubkeyacceptedalgorithms", "hostbasedacceptedkeytypes", "pubkeyacceptedkeytypes":
-					if value != "" && strings.ContainsAny(value[:1], "+-^") {
-						row[key+"_strategy"] = value[:1]
-					}
-					row[key] = strings.Split(strings.TrimLeft(value, "+-^"), ",")
 					continue
 				}
 			}
@@ -73,7 +182,7 @@ func sshConfig(server bool) Parser {
 			if key == "port" {
 				v = number(value, o.Raw)
 			}
-			if server && (key == "port" || key == "listenaddress" || key == "hostkey") || !server && key == "identityfile" {
+			if server && (key == "port" || key == "listenaddress" || key == "hostkey") {
 				list, _ := row[key].([]any)
 				row[key] = append(list, v)
 			} else {

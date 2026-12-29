@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -185,16 +186,21 @@ func metrics(ctx context.Context, b []byte, o Options) (any, error) {
 			labels[pair[1]] = v
 		}
 		row := map[string]any{"name": m[1], "labels": labels, "value": m[3], "timestamp": nullable(m[4]), "help": attrs["help"], "unit": attrs["unit"], "type": attrs["type"], "exemplar": nil}
-		if !o.Raw {
-			if extra != "" {
-				if ex := promLine.FindStringSubmatch("ex{" + extra); ex != nil {
-					labels := map[string]string{}
-					for _, p := range labelPair.FindAllStringSubmatch(ex[2], -1) {
-						labels[p[1]], _ = strconv.Unquote(p[2])
-					}
-					row["exemplar"] = object{"labels": labels, "value": ex[3], "timestamp": nullable(ex[4]), "value_float": rate(ex[3], false), "timestamp_float": rate(ex[4], false)}
+		if extra != "" {
+			if ex := promLine.FindStringSubmatch("ex{" + extra); ex != nil {
+				labels := map[string]string{}
+				for _, p := range labelPair.FindAllStringSubmatch(ex[2], -1) {
+					labels[p[1]], _ = strconv.Unquote(p[2])
 				}
+				exemplar := object{"labels": labels, "value": ex[3], "timestamp": nullable(ex[4])}
+				if !o.Raw {
+					exemplar["value_float"] = rate(ex[3], false)
+					exemplar["timestamp_float"] = rate(ex[4], false)
+				}
+				row["exemplar"] = exemplar
 			}
+		}
+		if !o.Raw {
 			row["value_float"] = rate(m[3], false)
 			row["timestamp_float"] = rate(m[4], false)
 		}
@@ -225,6 +231,9 @@ func bigtable(ctx context.Context, b []byte, o Options) (any, error) {
 			rows = append(rows, row)
 			keyNext = false
 		case strings.HasPrefix(s, "\"") && row != nil:
+			if date == "" {
+				continue
+			}
 			value, err := strconv.Unquote(s)
 			if err != nil {
 				return nil, err
@@ -235,6 +244,11 @@ func bigtable(ctx context.Context, b []byte, o Options) (any, error) {
 					return nil, err
 				}
 				cell := map[string]any{"column_family": family, "column": column, "value": value, "timestamp_iso": ts.Format("2006-01-02T15:04:05"), "timestamp_epoch": ts.Unix(), "timestamp_epoch_utc": nil}
+				// Python probes the previous day for a DST fold. Windows localtime rejects negative seconds.
+				if runtime.GOOS == "windows" && ts.Unix() < 86400 {
+					cell["timestamp_epoch"] = nil
+					cell["timestamp_iso"] = nil
+				}
 				row["cells"] = append(row["cells"].([]any), cell)
 			} else {
 				cells := row["cells"].(map[string]map[string]string)
@@ -245,6 +259,7 @@ func bigtable(ctx context.Context, b []byte, o Options) (any, error) {
 					cells[family][column] = value
 				}
 			}
+			date = ""
 		default:
 			key, stamp, ok := strings.Cut(s, "@")
 			if !ok {

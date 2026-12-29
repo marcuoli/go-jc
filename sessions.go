@@ -70,7 +70,7 @@ func parseLast(ctx context.Context, b []byte, o Options) (any, error) {
 			user = "boot time"
 			host = ""
 		}
-		if strings.HasPrefix(host, ":") && !strings.HasPrefix(host, "::") {
+		if !o.Raw && strings.HasPrefix(host, ":") && !strings.HasPrefix(host, "::") {
 			host = "CONSOLE" + host
 		}
 		if host == "~" {
@@ -86,6 +86,13 @@ func parseLast(ctx context.Context, b []byte, o Options) (any, error) {
 		login := strings.Join(strings.Fields(line[m[0]:m[1]]), " ")
 		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line[m[1]:]), "-"))
 		r := object{"user": user, "tty": nullable(tty), "hostname": nullable(host), "login": login}
+		if o.Raw {
+			r["tty"] = tty
+			r["hostname"] = host
+			if host == "" {
+				r["hostname"] = "-"
+			}
+		}
 		if i := strings.LastIndex(rest, "("); i >= 0 && strings.HasSuffix(rest, ")") {
 			r["duration"] = strings.TrimSpace(rest[i+1 : len(rest)-1])
 			rest = rest[:i]
@@ -95,6 +102,9 @@ func parseLast(ctx context.Context, b []byte, o Options) (any, error) {
 		}
 		if strings.TrimSpace(rest) != "" {
 			r["logout"] = strings.Join(strings.Fields(rest), " ")
+			if o.Raw && (r["logout"] == "still logged in" || r["logout"] == "gone - no logout") {
+				r["logout"] = strings.ReplaceAll(asText(r["logout"]), " ", "_")
+			}
 		}
 		if d, ok := r["duration"].(string); ok && !o.Raw {
 			if days, hms, ok := strings.Cut(d, "+"); ok {
