@@ -1,7 +1,7 @@
 # go-jc
 
 Pure Go SDK and CLI for parsing captured command output, configuration files and logs.
-This development version targets [jc 1.27.0](https://github.com/kellyjonbrazil/jc/releases/tag/v1.27.0).
+This release targets [jc 1.27.0](https://github.com/kellyjonbrazil/jc/releases/tag/v1.27.0).
 All 208 [catalog entries](docs/parsers.txt) have raw and processed comparison tests.
 The pinned fixture suite passes. Compatibility outside the tested inputs remains
 under review in issue #1.
@@ -52,9 +52,8 @@ This preserves missing counters as nil and accepts multiple addresses per interf
 
 ## CLI
 
-Install the preview CLI with `go install github.com/marcuoli/go-jc/cmd/go-jc@v0.1.0-alpha.1`.
-For the SDK, use `go get github.com/marcuoli/go-jc@v0.1.0-alpha.1`.
-The API may change before stable release.
+Install the CLI with `go install github.com/marcuoli/go-jc/cmd/go-jc@v0.1.0`.
+For the SDK, use `go get github.com/marcuoli/go-jc@v0.1.0`.
 
 ```sh
 go build ./cmd/go-jc
